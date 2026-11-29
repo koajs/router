@@ -959,6 +959,10 @@ router.get(['/users', '/people'], handler);
 // Responds to both /users and /people
 ```
 
+Each entry follows the same matching rules as a separately registered route.
+Use string paths when you want the router to apply its prefix. A `RegExp`
+matches the full request path, so include any required prefix in the expression.
+
 ### 404 Handling
 
 Implement custom 404 handling using app-level middleware after the router.

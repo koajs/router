@@ -141,10 +141,7 @@ export default class Layer<
    */
   private _configurePathMatching(): void {
     if (this.opts.pathAsRegExp === true) {
-      this.regexp =
-        this.path instanceof RegExp
-          ? this.path
-          : new RegExp(this.path as string);
+      this.regexp = new RegExp(this.path);
     } else if (this.path || this.path === '') {
       this._configurePathToRegexp();
     }
@@ -169,7 +166,14 @@ export default class Layer<
    * @private
    */
   match(path: string): boolean {
-    return this.regexp.test(path);
+    return this._getMatcher().test(path);
+  }
+
+  private _getMatcher(): RegExp {
+    if (this.regexp.global || this.regexp.sticky) {
+      this.regexp.lastIndex = 0;
+    }
+    return this.regexp;
   }
 
   /**
@@ -219,7 +223,7 @@ export default class Layer<
       return [];
     }
 
-    const match = path.match(this.regexp);
+    const match = this._getMatcher().exec(path);
     return match ? match.slice(1) : [];
   }
 
