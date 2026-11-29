@@ -1012,7 +1012,7 @@ class RouterImplementation<
   ): Router<StateT, ContextT>;
   all(...arguments_: unknown[]): Router<StateT, ContextT> {
     let name: string | undefined;
-    let path: string | RegExp | string[];
+    let path: string | RegExp | Array<string | RegExp>;
     let middleware: RouterMiddleware<StateT, ContextT>[];
 
     if (
@@ -1024,7 +1024,7 @@ class RouterImplementation<
       middleware = arguments_.slice(2) as RouterMiddleware<StateT, ContextT>[];
     } else {
       name = undefined;
-      path = arguments_[0] as string | RegExp | string[];
+      path = arguments_[0] as typeof path;
       middleware = arguments_.slice(1) as RouterMiddleware<StateT, ContextT>[];
     }
 
@@ -1035,15 +1035,7 @@ class RouterImplementation<
     )
       throw new Error('You have to provide a path when adding an all handler');
 
-    const routeOptions: LayerOptions = {
-      name,
-      pathAsRegExp: path instanceof RegExp
-    };
-
-    this.register(path, httpMethods, middleware, {
-      ...this.opts,
-      ...routeOptions
-    });
+    this.register(path, httpMethods, middleware, { name });
 
     return this;
   }
@@ -1125,7 +1117,7 @@ class RouterImplementation<
    * @private
    */
   register(
-    path: string | RegExp | string[],
+    path: string | RegExp | Array<string | RegExp>,
     methods: string[],
     middleware:
       | RouterMiddleware<StateT, ContextT>
@@ -1168,7 +1160,7 @@ class RouterImplementation<
    * @private
    */
   private _registerMultiplePaths(
-    pathArray: string[],
+    pathArray: Array<string | RegExp>,
     methods: string[],
     middleware:
       | RouterMiddleware<StateT, ContextT>
@@ -1202,7 +1194,7 @@ class RouterImplementation<
       prefix: options.prefix || '',
       ignoreCaptures: options.ignoreCaptures,
       ignoreWildcardParameter: options.ignoreWildcardParameter,
-      pathAsRegExp: options.pathAsRegExp
+      pathAsRegExp: path instanceof RegExp || options.pathAsRegExp
     });
   }
 
@@ -1392,7 +1384,7 @@ class RouterImplementation<
     ...arguments_: unknown[]
   ): Router<StateT, ContextT> {
     let name: string | undefined;
-    let path: string | RegExp | string[];
+    let path: string | RegExp | Array<string | RegExp>;
     let middleware: RouterMiddleware<StateT, ContextT>[];
 
     if (
@@ -1404,7 +1396,7 @@ class RouterImplementation<
       middleware = arguments_.slice(2) as RouterMiddleware<StateT, ContextT>[];
     } else {
       name = undefined;
-      path = arguments_[0] as string | RegExp | string[];
+      path = arguments_[0] as typeof path;
       middleware = arguments_.slice(1) as RouterMiddleware<StateT, ContextT>[];
     }
 
@@ -1417,15 +1409,7 @@ class RouterImplementation<
         `You have to provide a path when adding a ${method} handler`
       );
 
-    const options: LayerOptions = {
-      name,
-      pathAsRegExp: path instanceof RegExp
-    };
-
-    this.register(path, [method], middleware, {
-      ...this.opts,
-      ...options
-    });
+    this.register(path, [method], middleware, { name });
     return this;
   }
 

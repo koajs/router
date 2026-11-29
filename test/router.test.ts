@@ -1229,6 +1229,22 @@ describe('Router#[verb]()', () => {
     assert.strictEqual(router.stack[1].path, '/two');
   });
 
+  for (const method of ['get', 'all'] as const) {
+    it(`registers mixed string and RegExp paths with ${method}()`, async () => {
+      const app = new Koa();
+      const router = new Router();
+      router[method](['/users/:id', /^\/people\/(\d+)$/i], (ctx) => {
+        ctx.body = ctx.params.id ?? ctx.captures?.[0];
+      });
+      app.use(router.routes());
+
+      const client = request(app.callback());
+      await client.get('/users/alice').expect(200, 'alice');
+      await client.get('/PEOPLE/42').expect(200, '42');
+      await client.get('/people/alice').expect(404);
+    });
+  }
+
   it('resolves non-parameterized routes without attached parameters', async () => {
     const app = new Koa();
     const router = new Router();
