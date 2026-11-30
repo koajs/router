@@ -1232,7 +1232,7 @@ describe('Router#[verb]()', () => {
   for (const method of ['get', 'all'] as const) {
     it(`registers mixed string and RegExp paths with ${method}()`, async () => {
       const app = new Koa();
-      const router = new Router({ pathAsRegExp: true });
+      const router = new Router({ pathAsRegExp: true, sensitive: true });
       router[method](['/users/:id', /^\/people\/(\d+)$/i], (ctx) => {
         ctx.body = ctx.params.id ?? ctx.captures?.[0];
       });
@@ -1240,6 +1240,7 @@ describe('Router#[verb]()', () => {
 
       const client = request(app.callback());
       await client.get('/users/alice').expect(200, 'alice');
+      await client.get('/USERS/alice').expect(404);
       await client.get('/PEOPLE/42').expect(200, '42');
       await client.get('/people/alice').expect(404);
     });

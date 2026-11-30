@@ -1035,7 +1035,11 @@ class RouterImplementation<
     )
       throw new Error('You have to provide a path when adding an all handler');
 
-    this.register(path, httpMethods, middleware, { name, pathAsRegExp: false });
+    this.register(path, httpMethods, middleware, {
+      ...this.opts,
+      name,
+      pathAsRegExp: path instanceof RegExp
+    });
 
     return this;
   }
@@ -1409,7 +1413,11 @@ class RouterImplementation<
         `You have to provide a path when adding a ${method} handler`
       );
 
-    this.register(path, [method], middleware, { name, pathAsRegExp: false });
+    this.register(path, [method], middleware, {
+      ...this.opts,
+      name,
+      pathAsRegExp: path instanceof RegExp
+    });
     return this;
   }
 
