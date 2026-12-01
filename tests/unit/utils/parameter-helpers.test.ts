@@ -5,14 +5,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 
-import Router from '../../src';
-import Layer from '../../src/layer';
+import Router from '../../../src';
+import Layer from '../../../src/layer';
 import {
   normalizeParameterMiddleware,
   applyParameterMiddlewareToRoute,
   applyAllParameterMiddleware
-} from '../../src/utils/parameter-helpers';
-import type { RouterParameterMiddleware } from '../../src/types';
+} from '../../../src/utils/parameter-helpers';
+import type { RouterParameterMiddleware } from '../../../src/types';
 
 describe('parameter-helpers utilities', () => {
   describe('normalizeParameterMiddleware()', () => {

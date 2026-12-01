@@ -11,13 +11,13 @@
     "node_modules/**",
     "coverage/**",
     "dist/**",
-    "bench/**",
+    "tests/bench/**",
     "examples/**",
     "recipes/*.ts"
   ],
   "overrides": [
     {
-      "files": ["**/*.{js,cjs,mjs}", "src/**/*.ts", "test/**/*.ts"],
+      "files": ["**/*.{js,cjs,mjs}", "src/**/*.ts", "tests/unit/**/*.ts"],
       "rules": {
         "logical-assignment-operators": "off",
         "no-negated-condition": "off",
@@ -158,7 +158,7 @@
       "plugins": ["unicorn"]
     },
     {
-      "files": ["test/**/*.ts"],
+      "files": ["tests/unit/**/*.ts"],
       "plugins": ["unicorn"],
       "rules": {
         "unicorn/catch-error-name": "off",

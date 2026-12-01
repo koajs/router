@@ -2,6 +2,10 @@
 
 This folder contains benchmark scripts that require the `wrk` HTTP benchmarking tool.
 
+The [benchmark configuration](./index.json) sets the route factors and middleware
+options used by `npm run benchmark:all`, and the duration, connection count, and
+thread count used by `wrk` for each run.
+
 ## Installation Instructions
 
 ### macOS

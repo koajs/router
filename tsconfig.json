@@ -42,7 +42,7 @@
   "exclude": [
     "node_modules",
     "dist",
-    "test",
+    "tests/unit",
     "recipes/**/*.ts",
     "**/*.test.ts",
     "**/*.spec.ts"
