@@ -7,7 +7,7 @@
 
 import { writeFileSync } from 'node:fs';
 import Router from '../../src';
-import { now, print, title, warmup, operations } from './util';
+import { now, print, title, warmup, operations } from '../utils/benchmark';
 
 const router = new Router();
 

@@ -7,10 +7,10 @@
  */
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
-import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runNode } from '../utils/run-node';
 
 const distPath = join(__dirname, '../..', 'dist');
 const cjsPath = join(distPath, 'index.js');
@@ -43,10 +43,7 @@ describe('Module Exports (CJS/ESM)', () => {
         }
         console.log('OK');
       `;
-      const result = execFileSync(process.execPath, ['-e', code], {
-        encoding: 'utf-8'
-      });
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'commonjs'), 'OK');
     });
 
     it('should allow `require("@koa/router").default` for backwards compatibility', () => {
@@ -58,10 +55,7 @@ describe('Module Exports (CJS/ESM)', () => {
         const router = new Router();
         console.log('OK');
       `;
-      const result = execFileSync(process.execPath, ['-e', code], {
-        encoding: 'utf-8'
-      });
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'commonjs'), 'OK');
     });
 
     it('should allow `require("@koa/router").Router` named export', () => {
@@ -73,10 +67,7 @@ describe('Module Exports (CJS/ESM)', () => {
         const router = new Router();
         console.log('OK');
       `;
-      const result = execFileSync(process.execPath, ['-e', code], {
-        encoding: 'utf-8'
-      });
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'commonjs'), 'OK');
     });
 
     it('should have Router constructor equal to Router.Router and Router.default', () => {
@@ -90,10 +81,7 @@ describe('Module Exports (CJS/ESM)', () => {
         }
         console.log('OK');
       `;
-      const result = execFileSync(process.execPath, ['-e', code], {
-        encoding: 'utf-8'
-      });
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'commonjs'), 'OK');
     });
 
     it('should expose static url() method', () => {
@@ -108,10 +96,7 @@ describe('Module Exports (CJS/ESM)', () => {
         }
         console.log('OK');
       `;
-      const result = execFileSync(process.execPath, ['-e', code], {
-        encoding: 'utf-8'
-      });
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'commonjs'), 'OK');
     });
   });
 
@@ -128,14 +113,7 @@ describe('Module Exports (CJS/ESM)', () => {
         }
         console.log('OK');
       `;
-      const result = execFileSync(
-        process.execPath,
-        ['--input-type=module', '-e', code],
-        {
-          encoding: 'utf-8'
-        }
-      );
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'module'), 'OK');
     });
 
     it('should allow `import { Router } from "@koa/router"`', () => {
@@ -147,14 +125,7 @@ describe('Module Exports (CJS/ESM)', () => {
         const router = new Router();
         console.log('OK');
       `;
-      const result = execFileSync(
-        process.execPath,
-        ['--input-type=module', '-e', code],
-        {
-          encoding: 'utf-8'
-        }
-      );
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'module'), 'OK');
     });
 
     it('should have default export equal to named Router export', () => {
@@ -166,14 +137,7 @@ describe('Module Exports (CJS/ESM)', () => {
         }
         console.log('OK');
       `;
-      const result = execFileSync(
-        process.execPath,
-        ['--input-type=module', '-e', code],
-        {
-          encoding: 'utf-8'
-        }
-      );
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'module'), 'OK');
     });
 
     it('should expose static url() method', () => {
@@ -188,14 +152,7 @@ describe('Module Exports (CJS/ESM)', () => {
         }
         console.log('OK');
       `;
-      const result = execFileSync(
-        process.execPath,
-        ['--input-type=module', '-e', code],
-        {
-          encoding: 'utf-8'
-        }
-      );
-      assert.strictEqual(result.trim(), 'OK');
+      assert.strictEqual(runNode(code, 'module'), 'OK');
     });
   });
 });

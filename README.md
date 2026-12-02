@@ -1314,6 +1314,10 @@ Remove `@types/@koa__router` if installed and import the bundled types directly 
 
 Contributions are welcome!
 
+Unit tests mirror the source tree. For example, `src/router.ts` has its suite in
+`tests/unit/router.test.ts`. Use `.test-d.ts` for compile-only type assertions
+and put shared test helpers in `tests/utils/`. `npm run lint:ci` checks the layout.
+
 ### Development Setup
 
 Use Node.js 26 and npm 12 or later for development. Install npm 12 with `npm install --global npm@12.2.2` if needed.

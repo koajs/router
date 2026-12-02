@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": [],
+  "jsPlugins": ["./scripts/test-layout.mjs"],
   "categories": {
     "correctness": "off"
   },
@@ -17,7 +18,11 @@
   ],
   "overrides": [
     {
-      "files": ["**/*.{js,cjs,mjs}", "src/**/*.ts", "tests/unit/**/*.ts"],
+      "files": [
+        "**/*.{js,cjs,mjs}",
+        "src/**/*.ts",
+        "tests/{unit,utils}/**/*.ts"
+      ],
       "rules": {
         "logical-assignment-operators": "off",
         "no-negated-condition": "off",
@@ -158,7 +163,7 @@
       "plugins": ["unicorn"]
     },
     {
-      "files": ["tests/unit/**/*.ts"],
+      "files": ["tests/{unit,utils}/**/*.ts"],
       "plugins": ["unicorn"],
       "rules": {
         "unicorn/catch-error-name": "off",
@@ -175,6 +180,10 @@
         "unicorn/prefer-string-replace-all": "off",
         "unicorn/text-encoding-identifier-case": "off"
       }
+    },
+    {
+      "files": ["src/**/*.ts", "tests/unit/**/*.ts"],
+      "rules": { "router/test-layout": "error" }
     }
   ]
 }
