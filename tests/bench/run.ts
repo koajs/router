@@ -17,6 +17,8 @@ const factor = process.argv[2] || '10';
 const useMiddleware = process.argv[3] === 'true';
 const port = process.env.PORT || '3000';
 const host = `http://localhost:${port}`;
+const routeNumber = Math.min(10, Number.parseInt(factor, 10));
+const target = `${host}/${routeNumber}/child/grandchild/%40`;
 
 const serverProcess = spawn(
   'node',
@@ -59,6 +61,13 @@ async function waitForServer(maxRetries = 30, delay = 200): Promise<void> {
 async function runBenchmark(): Promise<void> {
   try {
     await waitForServer();
+    const response = await fetch(target);
+    await response.body?.cancel();
+    if (response.status !== 200) {
+      throw new Error(
+        `Benchmark target ${target} returned HTTP ${response.status}`
+      );
+    }
 
     const wrkPath = process.env.WRK_PATH || 'wrk';
 
@@ -110,7 +119,7 @@ async function runBenchmark(): Promise<void> {
     const wrkProcess = spawn(
       wrkPath,
       [
-        `${host}/10/child/grandchild/%40`,
+        target,
         '-d',
         String(config.wrk.durationSeconds),
         '-c',
@@ -147,7 +156,7 @@ async function runBenchmark(): Promise<void> {
     });
   } catch (error) {
     console.error('Error running benchmark:', error);
-    process.exit(1);
+    process.exitCode = 1;
   } finally {
     serverProcess.kill();
     await new Promise((resolve) => setTimeout(resolve, 100));
