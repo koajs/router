@@ -1,9 +1,20 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": [],
-  "jsPlugins": ["./scripts/test-layout.mjs"],
+  "jsPlugins": ["./scripts/lint/fs-map.mts"],
   "categories": {
     "correctness": "off"
+  },
+  "rules": {
+    "router/fs-map": [
+      "error",
+      {
+        "fromDir": "src",
+        "toDir": "tests/unit",
+        "fromSuffix": ".ts",
+        "toSuffixes": [".test.ts", ".test-d.ts"]
+      }
+    ]
   },
   "env": {
     "builtin": true
@@ -180,10 +191,6 @@
         "unicorn/prefer-string-replace-all": "off",
         "unicorn/text-encoding-identifier-case": "off"
       }
-    },
-    {
-      "files": ["src/**/*.ts", "tests/unit/**/*.ts"],
-      "rules": { "router/test-layout": "error" }
     }
   ]
 }

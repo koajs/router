@@ -1241,6 +1241,9 @@ Each recipe file contains complete, runnable TypeScript code that you can copy a
 
 **Benchmarks:**
 
+Install `wrk` to run the HTTP benchmarks. The [benchmark configuration](tests/bench/index.json)
+sets the workloads and the `wrk` options.
+
 ```bash
 # Run benchmarks
 npm run benchmark

@@ -102,4 +102,6 @@ jobs:
         run: npm run --silent bench > "$RUNNER_TEMP/benchmark-branch.txt"
 
       - name: Verify benchmark results
-        run: node scripts/compare-benchmarks.mjs "$RUNNER_TEMP/benchmark-main.txt" "$RUNNER_TEMP/benchmark-branch.txt"
+        env:
+          TS_NODE_PROJECT: tsconfig.bench.json
+        run: node --require ts-node/register tests/utils/benchmark.ts "$RUNNER_TEMP/benchmark-main.txt" "$RUNNER_TEMP/benchmark-branch.txt"
