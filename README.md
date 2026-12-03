@@ -1249,6 +1249,12 @@ npm run benchmark
 npm run benchmark:all
 ```
 
+The HTTP benchmarks run [wrk](https://github.com/wg/wrk). On macOS, install it
+with `brew install wrk`. On Windows, run the benchmarks inside WSL with wrk
+installed there. To use a custom executable, set `WRK_PATH` to its path. It must
+accept wrk's URL, `-d`, `-c`, and `-t` arguments and print a numeric
+`Requests/sec:` line. Set `PORT` to override the default server port of 3000.
+
 ## Testing
 
 @koa/router uses Node.js native test runner:
