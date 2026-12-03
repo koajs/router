@@ -1253,8 +1253,9 @@ The HTTP benchmarks run [wrk](https://github.com/wg/wrk). On macOS, install it
 with `brew install wrk`. On Windows, run the benchmarks inside WSL with wrk
 installed there. To use a custom executable, set `WRK_PATH` to its path. It must
 accept wrk's URL, `-d`, `-c`, and `-t` arguments, exit with code 0 on success,
-and print a line such as `Requests/sec: 123.45`. The rate must be positive and
-finite, written as an unsigned integer or decimal using ordinary decimal notation.
+and print a line such as `Requests/sec: 123.45`. Use a positive, finite rate
+written with digits only (`123`) or with digits on both sides of a decimal
+point (`0.5`).
 Set `PORT` to override the default server port of 3000.
 
 ## Testing
