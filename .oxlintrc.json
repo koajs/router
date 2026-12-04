@@ -1,8 +1,20 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": [],
+  "jsPlugins": ["./scripts/lint/fs-map.mts"],
   "categories": {
     "correctness": "off"
+  },
+  "rules": {
+    "router/fs-map": [
+      "error",
+      {
+        "fromDir": "src",
+        "toDir": "tests/unit",
+        "fromSuffix": ".ts",
+        "toSuffixes": [".test.ts", ".test-d.ts"]
+      }
+    ]
   },
   "env": {
     "builtin": true
@@ -11,13 +23,17 @@
     "node_modules/**",
     "coverage/**",
     "dist/**",
-    "bench/**",
+    "tests/bench/**",
     "examples/**",
     "recipes/*.ts"
   ],
   "overrides": [
     {
-      "files": ["**/*.{js,cjs,mjs}", "src/**/*.ts", "test/**/*.ts"],
+      "files": [
+        "**/*.{js,cjs,mjs}",
+        "src/**/*.ts",
+        "tests/{unit,utils}/**/*.ts"
+      ],
       "rules": {
         "logical-assignment-operators": "off",
         "no-negated-condition": "off",
@@ -158,7 +174,7 @@
       "plugins": ["unicorn"]
     },
     {
-      "files": ["test/**/*.ts"],
+      "files": ["tests/{unit,utils}/**/*.ts"],
       "plugins": ["unicorn"],
       "rules": {
         "unicorn/catch-error-name": "off",

@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const distPath = join(__dirname, '..', 'dist');
+const distPath = join(__dirname, '../..', 'dist');
 const cjsPath = join(distPath, 'index.js');
 const esmPath = join(distPath, 'index.mjs');
 

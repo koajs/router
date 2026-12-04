@@ -2,17 +2,16 @@
  * Benchmark runner script
  *
  * Runs a single benchmark test with specified factor and middleware usage.
- * Usage: node --require ts-node/register bench/run.ts <factor> <useMiddleware>
- * Example: node --require ts-node/register bench/run.ts 10 false
+ * Usage: node --require ts-node/register tests/bench/run.ts <factor> <useMiddleware>
+ * Example: node --require ts-node/register tests/bench/run.ts 10 false
  */
 
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
+import config from './index.json';
 
-const projectRoot = join(
-  typeof __dirname !== 'undefined' ? __dirname : process.cwd(),
-  '..'
-);
+const projectRoot =
+  typeof __dirname !== 'undefined' ? join(__dirname, '../..') : process.cwd();
 
 const factor = process.argv[2] || '10';
 const useMiddleware = process.argv[3] === 'true';
@@ -21,7 +20,7 @@ const host = `http://localhost:${port}`;
 
 const serverProcess = spawn(
   'node',
-  ['--require', 'ts-node/register', 'bench/server.ts'],
+  ['--require', 'ts-node/register', 'tests/bench/server.ts'],
   {
     env: {
       ...process.env,
@@ -110,7 +109,15 @@ async function runBenchmark(): Promise<void> {
 
     const wrkProcess = spawn(
       wrkPath,
-      [`${host}/10/child/grandchild/%40`, '-d', '3', '-c', '50', '-t', '8'],
+      [
+        `${host}/10/child/grandchild/%40`,
+        '-d',
+        String(config.wrk.durationSeconds),
+        '-c',
+        String(config.wrk.connections),
+        '-t',
+        String(config.wrk.threads)
+      ],
       {
         stdio: 'pipe'
       }
