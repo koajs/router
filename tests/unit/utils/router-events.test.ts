@@ -8,7 +8,7 @@ import {
   RouterEvents,
   resolveEvent,
   RouterEventEmitter
-} from '../../src/utils/router-events';
+} from '../../../src/utils/router-events';
 
 describe('router-events utilities', () => {
   // -------------------------------------------------------------------------

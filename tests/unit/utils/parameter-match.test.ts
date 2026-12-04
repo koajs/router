@@ -5,7 +5,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 
-import { createParameterValidationMiddleware } from '../../src/utils/parameter-match';
+import { createParameterValidationMiddleware } from '../../../src/utils/parameter-match';
 
 describe('parameter-match utilities', () => {
   describe('createParameterValidationMiddleware()', () => {

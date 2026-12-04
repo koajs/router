@@ -79,12 +79,7 @@ jobs:
           fi
           npm ci --package-lock=true
       - name: Run benchmarks
-        run: npm run benchmark || echo "0" > bench-result.txt
-      # Store output of bench-result.txt to workflow output
-      - name: Store benchmark result
-        id: main_benchmark
-        run: |
-          echo "result=$(cat bench-result.txt)" >> "$GITHUB_OUTPUT"
+        run: npm run --silent bench > "$RUNNER_TEMP/benchmark-main.txt"
 
       # Now checkout the PR branch and run benchmarks
       - name: Checkout PR branch
@@ -104,25 +99,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run benchmarks
-        run: npm run benchmark
-      # Store output of bench-result.txt to workflow output
-      - name: Store benchmark result
-        id: branch_benchmark
-        run: |
-          echo "result=$(cat bench-result.txt)" >> "$GITHUB_OUTPUT"
+        run: npm run --silent bench > "$RUNNER_TEMP/benchmark-branch.txt"
 
-      # Verify difference between main and branch benchmark outputs aren't greater than THRESHOLD env var
       - name: Verify benchmark results
-        run: |
-          main_result=${{ steps.main_benchmark.outputs.result }}
-          branch_result=${{ steps.branch_benchmark.outputs.result }}
-          difference=$(echo "$main_result - $branch_result" | bc)
-          echo "Main benchmark result: $main_result"
-          echo "Branch benchmark result: $branch_result"
-          echo "Difference: $difference"
-          if (( $(echo "$difference > $THRESHOLD" | bc -l) )); then
-            echo "Benchmark difference exceeds threshold of $THRESHOLD"
-            exit 1
-          else
-            echo "Benchmark difference is within acceptable limit (< $THRESHOLD)."
-          fi
+        env:
+          TS_NODE_PROJECT: tsconfig.bench.json
+        run: node --require ts-node/register tests/utils/benchmark.ts "$RUNNER_TEMP/benchmark-main.txt" "$RUNNER_TEMP/benchmark-branch.txt"
