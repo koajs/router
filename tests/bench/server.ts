@@ -11,7 +11,7 @@
 import process from 'node:process';
 import Koa from 'koa';
 
-import Router, { RouterContext, RouterMiddleware } from '../src';
+import Router, { RouterContext, RouterMiddleware } from '../../src';
 
 const app = new Koa();
 const router = new Router();

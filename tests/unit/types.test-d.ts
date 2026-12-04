@@ -1,9 +1,9 @@
-import Router, { RouterMiddleware } from '../src';
+import Router, { RouterMiddleware } from '../../src';
 import type { DefaultState, DefaultContext } from 'koa';
 
 // Import Router as type for generic usage
-import type { Router as RouterType } from '../src';
-import type RouterTypeDefault from '../src';
+import type { Router as RouterType } from '../../src';
+import type RouterTypeDefault from '../../src';
 
 type Assert<T extends true> = T;
 type IsAny<T> = 0 extends 1 & T ? true : false;
@@ -330,7 +330,7 @@ true as Assert<IsAny<RoutesType> extends false ? true : false>;
 // Test 17: RouterContext type usage
 // ===========================================
 
-import type { RouterContext } from '../src';
+import type { RouterContext } from '../../src';
 
 function customHandler(ctx: RouterContext<AppState, AppContext>) {
   type CustomHandlerCtx = typeof ctx;

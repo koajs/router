@@ -8,7 +8,7 @@ import http from 'node:http';
 import {
   getAllHttpMethods,
   COMMON_HTTP_METHODS
-} from '../../src/utils/http-methods';
+} from '../../../src/utils/http-methods';
 
 describe('http-methods utilities', () => {
   describe('getAllHttpMethods()', () => {

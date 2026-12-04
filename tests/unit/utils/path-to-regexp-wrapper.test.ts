@@ -11,8 +11,8 @@ import {
   parsePath,
   normalizeLayerOptionsToPathToRegexp,
   type Key
-} from '../../src/utils/path-to-regexp-wrapper';
-import type { LayerOptions } from '../../src/types';
+} from '../../../src/utils/path-to-regexp-wrapper';
+import type { LayerOptions } from '../../../src/types';
 
 type ParsedToken = string | { name: string; [key: string]: unknown };
 
