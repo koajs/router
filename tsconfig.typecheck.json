@@ -9,9 +9,9 @@
   "include": [
     "src/**/*.ts",
     "recipes/**/*.ts",
-    "bench/**/*.ts",
+    "tests/bench/**/*.ts",
     "scripts/**/*.mts",
-    "test/**/*.ts"
+    "tests/unit/**/*.ts"
   ],
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.spec.ts"]
 }

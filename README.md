@@ -1241,6 +1241,9 @@ Each recipe file contains complete, runnable TypeScript code that you can copy a
 
 **Benchmarks:**
 
+Install `wrk` to run the HTTP benchmarks. The [benchmark configuration](tests/bench/index.json)
+sets the workloads and the `wrk` options.
+
 ```bash
 # Run benchmarks
 npm run benchmark
@@ -1322,6 +1325,10 @@ Remove `@types/@koa__router` if installed and import the bundled types directly 
 ## Contributing
 
 Contributions are welcome!
+
+Unit tests mirror the source tree. For example, `src/router.ts` has its suite in
+`tests/unit/router.test.ts`. Use `.test-d.ts` for compile-only type assertions
+and put shared test helpers in `tests/utils/`. `npm run lint:ci` checks the layout.
 
 ### Development Setup
 
