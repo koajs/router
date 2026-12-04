@@ -61,7 +61,9 @@ async function waitForServer(maxRetries = 30, delay = 200): Promise<void> {
 async function runBenchmark(): Promise<void> {
   try {
     await waitForServer();
-    const response = await fetch(target);
+    const response = await fetch(target, {
+      signal: AbortSignal.timeout(5_000)
+    });
     await response.body?.cancel();
     if (response.status !== 200) {
       throw new Error(
