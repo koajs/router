@@ -6,9 +6,12 @@
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "rootDir": ".",
-    "outDir": "./dist-bench"
+    "outDir": "./dist-bench",
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   },
-  "include": ["tests/bench/**/*.ts", "src/**/*.ts"],
+  "include": ["tests/bench/**/*.ts", "tests/utils/http.ts", "src/**/*.ts"],
+  "exclude": ["node_modules", "dist"],
   "ts-node": {
     "transpileOnly": true,
     "files": true

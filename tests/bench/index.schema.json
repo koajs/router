@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["http", "match", "dispatch"],
+  "properties": {
+    "http": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["full", "pullRequest"],
+      "properties": {
+        "full": { "$ref": "#/definitions/httpProfile" },
+        "pullRequest": { "$ref": "#/definitions/httpProfile" }
+      }
+    },
+    "match": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["routeCount", "kind"],
+        "properties": {
+          "routeCount": { "$ref": "#/definitions/positive" },
+          "kind": {
+            "enum": [
+              "static",
+              "parameter",
+              "wildcard",
+              "missing",
+              "wrong-method"
+            ]
+          }
+        }
+      }
+    },
+    "dispatch": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["routeCount", "kind", "middlewareDepth"],
+        "properties": {
+          "routeCount": { "$ref": "#/definitions/positive" },
+          "kind": { "enum": ["static", "parameter", "wildcard", "nested"] },
+          "middlewareDepth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "positive": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "httpProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestsPerSecond",
+        "connections",
+        "warmupRequests",
+        "latencyRequests",
+        "capacityRequests"
+      ],
+      "properties": {
+        "requestsPerSecond": { "$ref": "#/definitions/positive" },
+        "connections": { "$ref": "#/definitions/positive" },
+        "warmupRequests": { "$ref": "#/definitions/positive" },
+        "latencyRequests": { "$ref": "#/definitions/positive" },
+        "capacityRequests": { "$ref": "#/definitions/positive" }
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+[
+  { "routeCount": 10, "kind": "static" },
+  { "routeCount": 1000, "kind": "static" },
+  { "routeCount": 10, "kind": "parameter" },
+  { "routeCount": 10, "kind": "wildcard" },
+  { "routeCount": 10, "kind": "missing" },
+  { "routeCount": 10, "kind": "wrong-method" }
+]

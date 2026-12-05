@@ -1241,16 +1241,48 @@ Each recipe file contains complete, runnable TypeScript code that you can copy a
 
 **Benchmarks:**
 
-Install `wrk` to run the HTTP benchmarks. The [benchmark configuration](tests/bench/index.json)
-sets the workloads and the `wrk` options.
+Benchmarks use [Tinybench](https://github.com/tinylibs/tinybench). Install dependencies
+and run `npm run build` in each router checkout before comparing them. Both revisions
+use one harness and its Koa dependency; each router loads from its own `dist/index.js`
+with that revision's production dependencies.
 
 ```bash
-# Run benchmarks
-npm run benchmark
+# Validate every fixture after building
+npm run bench -- --smoke
 
-# Run all benchmark scenarios
-npm run benchmark:all
+# Compare two built checkouts (head defaults to .)
+npm run bench -- ../router-base .
+
+# Same-build control, or matching only
+npm run bench -- . .
+npm run bench -- . . match
 ```
+
+`bench`, `benchmark`, `bench:all`, and `benchmark:all` run the same complete suite.
+Select `match` or `dispatch` with the final argument. Comparisons require a baseline.
+
+The [HTTP profiles](tests/bench/index.json) configure `requestsPerSecond`, `connections`,
+`warmupRequests`, `latencyRequests`, and `capacityRequests`. Local runs use `full`;
+GitHub Actions pushes and pull requests both use `pullRequest`. The explicit
+[matching workloads](tests/bench/match/index.json) and
+[dispatch workloads](tests/bench/dispatch/index.json) select `routeCount` and `kind`.
+Dispatch also sets `middlewareDepth`. Route counts refer to leaf routes; middleware
+depth counts pass-through middleware actually traversed. Each array entry is one
+workload. Matching uses a 500 ms measurement and 200 ms warmup.
+
+HTTP measurements assert status and body, then report paced p99 latency, unpaced
+capacity, and server CPU per completed request. Peak worker RSS is informational.
+Baseline controls determine the tolerance; comparisons alternate both run orders.
+Results are `pass`, confirmed `fail`, or `inconclusive` when controls are unstable.
+Any confirmed regression fails. The complete suite also requires conclusive
+evidence for every metric type; a component run defers that check to aggregation.
+
+Reports, raw samples, environment metadata, Markdown summaries, and regression CPU
+profiles are saved under `coverage/bench/run-*`. `npm run bench -- --check coverage/bench`
+validates a complete set of component artifacts, rejecting missing or duplicate
+workloads, invalid verdicts, or differing revision/settings metadata. Use a fresh
+output directory (`BENCH_OUTPUT`) for each separate comparison. Run harness checks
+with `npm run test:bench`.
 
 ## Testing
 
