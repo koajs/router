@@ -1,0 +1,9 @@
+[
+  { "routeCount": 10, "kind": "static", "middlewareDepth": 0 },
+  { "routeCount": 1000, "kind": "static", "middlewareDepth": 0 },
+  { "routeCount": 10, "kind": "parameter", "middlewareDepth": 0 },
+  { "routeCount": 10, "kind": "parameter", "middlewareDepth": 10 },
+  { "routeCount": 10, "kind": "wildcard", "middlewareDepth": 0 },
+  { "routeCount": 1, "kind": "nested", "middlewareDepth": 0 },
+  { "routeCount": 5, "kind": "nested", "middlewareDepth": 1 }
+]

@@ -5,8 +5,14 @@
     "skipLibCheck": true,
     "rootDir": ".",
     "noUnusedLocals": false,
-    "noUnusedParameters": false
+    "noUnusedParameters": false,
+    "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*.ts", "tests/unit/**/*.ts", "tests/utils/**/*.ts"],
+  "include": [
+    "src/**/*.ts",
+    "tests/unit/**/*.ts",
+    "tests/utils/**/*.ts",
+    "tests/bench/**/*.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }
