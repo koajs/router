@@ -170,10 +170,11 @@ export default class Layer<
   }
 
   private _getMatcher(): RegExp {
-    if (this.regexp.global || this.regexp.sticky) {
-      this.regexp.lastIndex = 0;
+    const regexp = this.regexp;
+    if (regexp.lastIndex !== 0 && (regexp.global || regexp.sticky)) {
+      regexp.lastIndex = 0;
     }
-    return this.regexp;
+    return regexp;
   }
 
   /**
