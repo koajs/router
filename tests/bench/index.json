@@ -1,9 +1,16 @@
 {
-  "factors": [1, 5, 10, 20, 50, 100, 200, 500, 1000],
-  "middleware": [false, true],
-  "wrk": {
-    "durationSeconds": 3,
-    "connections": 50,
-    "threads": 8
+  "full": {
+    "requestsPerSecond": 1000,
+    "connections": 16,
+    "warmupRequests": 1000,
+    "latencyRequests": 5000,
+    "capacityRequests": 50000
+  },
+  "pullRequest": {
+    "requestsPerSecond": 1000,
+    "connections": 16,
+    "warmupRequests": 100,
+    "latencyRequests": 1000,
+    "capacityRequests": 10000
   }
 }
