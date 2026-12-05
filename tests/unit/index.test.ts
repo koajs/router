@@ -8,13 +8,45 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import ts from 'typescript';
 
 const distPath = join(__dirname, '../..', 'dist');
 const cjsPath = join(distPath, 'index.js');
 const esmPath = join(distPath, 'index.mjs');
+const cjsTypesPath = join(distPath, 'index.d.ts');
+const esmTypesPath = join(distPath, 'index.d.mts');
+
+/**
+ * Names exported as values (not `type`) by a bundled declaration file.
+ */
+function getDeclaredValueExports(typesPath: string): string[] {
+  const source = ts.createSourceFile(
+    typesPath,
+    readFileSync(typesPath, 'utf-8'),
+    ts.ScriptTarget.Latest
+  );
+  const names: string[] = [];
+  for (const statement of source.statements) {
+    if (
+      !ts.isExportDeclaration(statement) ||
+      statement.isTypeOnly ||
+      !statement.exportClause ||
+      !ts.isNamedExports(statement.exportClause)
+    ) {
+      continue;
+    }
+    for (const element of statement.exportClause.elements) {
+      if (!element.isTypeOnly) {
+        names.push(element.name.text);
+      }
+    }
+  }
+  return names;
+}
 
 describe('Module Exports (CJS/ESM)', () => {
   before(() => {
@@ -196,6 +228,41 @@ describe('Module Exports (CJS/ESM)', () => {
         }
       );
       assert.strictEqual(result.trim(), 'OK');
+    });
+  });
+
+  describe('Type declarations', () => {
+    it('should only declare value exports that exist in the CJS build', () => {
+      const declared = getDeclaredValueExports(cjsTypesPath);
+      const code = `
+        console.log(JSON.stringify(Object.keys(require(${JSON.stringify(cjsPath)}))));
+      `;
+      const actual: string[] = JSON.parse(
+        execFileSync(process.execPath, ['-e', code], { encoding: 'utf-8' })
+      );
+      assert.ok(declared.length > 0);
+      assert.deepStrictEqual(
+        declared.filter((name) => !actual.includes(name)),
+        []
+      );
+    });
+
+    it('should only declare value exports that exist in the ESM build', () => {
+      const declared = getDeclaredValueExports(esmTypesPath);
+      const code = `
+        import * as router from ${JSON.stringify(pathToFileURL(esmPath).href)};
+        console.log(JSON.stringify(Object.keys(router)));
+      `;
+      const actual: string[] = JSON.parse(
+        execFileSync(process.execPath, ['--input-type=module', '-e', code], {
+          encoding: 'utf-8'
+        })
+      );
+      assert.ok(declared.length > 0);
+      assert.deepStrictEqual(
+        declared.filter((name) => !actual.includes(name)),
+        []
+      );
     });
   });
 });
