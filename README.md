@@ -84,7 +84,7 @@ router.use((ctx, next) => {
 For cases where you need explicit types:
 
 ```typescript
-import Router, { RouterContext } from '@koa/router';
+import Router, { type RouterContext } from '@koa/router';
 import type { Next } from 'koa';
 
 router.get('/:id', (ctx: RouterContext, next: Next) => {
@@ -98,7 +98,7 @@ router.get('/:id', (ctx: RouterContext, next: Next) => {
 The router supports generic type parameters for full type safety with custom state and context types:
 
 ```typescript
-import Router, { RouterContext } from '@koa/router';
+import Router, { type RouterContext } from '@koa/router';
 import type { Next } from 'koa';
 
 // Define your application state
@@ -162,7 +162,7 @@ router.get<UserState, UserContext>(
 ### Parameter Middleware Types
 
 ```typescript
-import type { RouterParameterMiddleware } from '@koa/router';
+import type { RouterContext, RouterParameterMiddleware } from '@koa/router';
 import type { Next } from 'koa';
 
 // Type-safe parameter middleware
@@ -177,7 +177,7 @@ router.param('id', ((value: string, ctx: RouterContext, next: Next) => {
 ### Available Types
 
 ```typescript
-import {
+import type {
   Router,
   RouterContext,
   RouterOptions,
@@ -190,10 +190,8 @@ import {
   LayerOptions,
   Layer,
   RouterEvent,
-  RouterEventSelector,
-  RouterEvents
+  RouterEventSelector
 } from '@koa/router';
-import type { Next } from 'koa';
 
 // Router with generics
 type MyRouter = Router<AppState, AppContext>;
@@ -689,7 +687,7 @@ router.param(param: string, middleware: RouterParameterMiddleware): Router
 **TypeScript Example:**
 
 ```typescript
-import type { RouterParameterMiddleware } from '@koa/router';
+import type { RouterContext, RouterParameterMiddleware } from '@koa/router';
 import type { Next } from 'koa';
 
 router.param('user', (async (id: string, ctx: RouterContext, next: Next) => {
@@ -1175,7 +1173,7 @@ router.get('/users/:id', (ctx: RouterContext) => {
 Extend the router context with custom properties:
 
 ```typescript
-import Router, { RouterContext } from '@koa/router';
+import Router, { type RouterContext } from '@koa/router';
 import type { Next } from 'koa';
 
 interface UserState {
