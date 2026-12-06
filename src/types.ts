@@ -349,4 +349,12 @@ export type RouterWithMethods<
 
 export type { RouterEvent, RouterEventSelector } from './utils/router-events';
 
-export { type default as Layer } from './layer';
+// tsup's dts bundler emits a re-exported class as a value export even when it
+// is marked `type`. An alias keeps `Layer` type-only in the bundled .d.ts.
+type LayerType<
+  StateT = DefaultState,
+  ContextT = DefaultContext,
+  BodyT = unknown
+> = Layer<StateT, ContextT, BodyT>;
+
+export type { LayerType as Layer };
