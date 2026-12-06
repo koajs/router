@@ -347,6 +347,24 @@ describe('Layer', () => {
       assert.deepStrictEqual(path, ['hello world', 'a/b', '100%']);
     });
 
+    it('applies encodePath to route literals while encoding wildcard segments', () => {
+      const route = new Layer('/café/*path', ['GET'], [() => {}]);
+      const literals: string[] = [];
+
+      const url = route.url(
+        { path: ['a/b', '100%'] },
+        {
+          encodePath: (literal: string) => {
+            literals.push(literal);
+            return encodeURI(literal);
+          }
+        }
+      );
+
+      assert.strictEqual(url, '/caf%C3%A9/a%2Fb/100%25');
+      assert.deepStrictEqual(literals, ['/café/']);
+    });
+
     it('generates mixed parameters with wildcard segments and query options', () => {
       const route = new Layer('/users/:id/files/*path', ['GET'], [() => {}]);
 

@@ -250,12 +250,11 @@ export default class Layer<
 
     const cleanPath = this.path.replaceAll('(.*)', '');
 
-    const pathCompiler = compilePath(cleanPath, {
-      encode: encodeURIComponent,
-      ...options
-    });
+    const compileOptions = { encode: encodeURIComponent, ...options };
+    const parsedPath = parsePath(cleanPath, compileOptions);
+    const pathCompiler = compilePath(parsedPath, compileOptions);
 
-    const { tokens } = parsePath(cleanPath);
+    const { tokens } = parsedPath;
     const parameterEntries = this._getParamEntries(params, tokens);
     const parameterReplacements = this._buildParamReplacements(
       parameterEntries,
