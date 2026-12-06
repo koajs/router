@@ -34,9 +34,13 @@ function getDeclaredValueExports(typesPath: string): string[] {
     if (
       !ts.isExportDeclaration(statement) ||
       statement.isTypeOnly ||
-      !statement.exportClause ||
-      !ts.isNamedExports(statement.exportClause)
+      !statement.exportClause
     ) {
+      continue;
+    }
+    // `export * as Name from '...'`
+    if (ts.isNamespaceExport(statement.exportClause)) {
+      names.push(statement.exportClause.name.text);
       continue;
     }
     for (const element of statement.exportClause.elements) {
