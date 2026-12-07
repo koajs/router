@@ -108,6 +108,7 @@
     "lint:ts": "oxlint . --fix",
     "lint": "npm run lint:ts",
     "lint:ci": "oxlint .",
+    "pretest:core": "npm run build",
     "test:core": "node --require ts-node/register/transpile-only --test \"tests/unit/*.test.ts\" \"tests/unit/**/*.test.ts\"",
     "test:recipes": "node --require ts-node/register/transpile-only --test \"recipes/**/*.test.ts\"",
     "pretest:all": "npm run lint && npm run build",
