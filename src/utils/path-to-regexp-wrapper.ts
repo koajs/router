@@ -6,7 +6,7 @@
  */
 
 import { pathToRegexp, compile, parse } from 'path-to-regexp';
-import type { Key } from 'path-to-regexp';
+import type { Key, TokenData } from 'path-to-regexp';
 import type { LayerOptions } from '../types';
 
 /**
@@ -89,16 +89,16 @@ export function compilePathToRegexp(
 }
 
 /**
- * Compile a path pattern to a URL generator function
+ * Compile a path pattern or its parsed tokens to a URL generator function
  *
- * @param path - Path pattern string
+ * @param path - Path pattern or parsed tokens
  * @param options - Compilation options
  * @returns Function that generates URLs from parameters
  */
 export function compilePath(
-  path: string,
+  path: string | TokenData,
   options: Record<string, unknown> = {}
-): (parameters?: Record<string, string>) => string {
+): (parameters?: Record<string, string | string[]>) => string {
   return compile(path, options);
 }
 
@@ -151,4 +151,4 @@ export function normalizeLayerOptionsToPathToRegexp(
   return normalized;
 }
 
-export { type Key } from 'path-to-regexp';
+export { type Key, type Token } from 'path-to-regexp';
