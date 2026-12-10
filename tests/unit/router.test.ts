@@ -1229,6 +1229,42 @@ describe('Router#[verb]()', () => {
     assert.strictEqual(router.stack[1].path, '/two');
   });
 
+  for (const method of ['get', 'all'] as const) {
+    it(`registers mixed string and RegExp paths with ${method}()`, async () => {
+      const app = new Koa();
+      const router = new Router({ pathAsRegExp: true, sensitive: true });
+      router[method](['/users/:id', /^\/people\/(\d+)$/i], (ctx) => {
+        ctx.body = ctx.params.id ?? ctx.captures?.[0];
+      });
+      app.use(router.routes());
+
+      const client = request(app.callback());
+      await client.get('/users/alice').expect(200, 'alice');
+      await client.get('/USERS/alice').expect(404);
+      await client.get('/PEOPLE/42').expect(200, '42');
+      await client.get('/people/alice').expect(404);
+    });
+  }
+
+  for (const pattern of [/\/people\/(\d+)$/g, /\/people\/(\d+)$/y]) {
+    it(`preserves captures across requests for a /${pattern.flags} path in an array`, async () => {
+      const app = new Koa();
+      const router = new Router();
+      pattern.lastIndex = 3;
+      router.get([pattern], (ctx) => {
+        ctx.body = ctx.captures;
+      });
+      app.use(router.routes());
+
+      const client = request(app.callback());
+      await client.post('/people/42').expect(404);
+      await client.get('/people/42').expect(200, ['42']);
+      await client.get('/people/17').expect(200, ['17']);
+      await client.get('/group/people/42').expect(pattern.sticky ? 404 : 200);
+      assert.strictEqual(pattern.lastIndex, 3);
+    });
+  }
+
   it('resolves non-parameterized routes without attached parameters', async () => {
     const app = new Koa();
     const router = new Router();
