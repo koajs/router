@@ -372,10 +372,12 @@ export default class Layer<
       for (const [parameterName, parameterValue] of Object.entries(
         parameters
       )) {
-        const isOptional = namedTokens.some(
-          (token) => token.name === parameterName && token.isOptional
-        );
-        if (isOptional && parameterValue === undefined) {
+        if (
+          parameterValue === undefined &&
+          namedTokens.some(
+            (token) => token.name === parameterName && token.isOptional
+          )
+        ) {
           continue;
         }
 
