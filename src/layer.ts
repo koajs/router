@@ -293,15 +293,14 @@ export default class Layer<
       | undefined;
 
     if (typeof parameters !== 'object' || parameters === null) {
-      const argumentsList = [...allArguments];
-      const lastArgument = argumentsList.at(-1);
-
-      if (typeof lastArgument === 'object' && lastArgument !== null) {
-        options = lastArgument as UrlOptions;
-        parameters = argumentsList.slice(0, -1);
-      } else {
-        parameters = argumentsList;
-      }
+      const lastArgument = allArguments.at(-1);
+      options =
+        typeof lastArgument === 'object' &&
+        lastArgument !== null &&
+        !Array.isArray(lastArgument)
+          ? (lastArgument as UrlOptions)
+          : undefined;
+      parameters = options ? allArguments.slice(0, -1) : allArguments;
     } else if (parameters && !options) {
       const parameterKeys = Object.keys(parameters);
       const isOnlyOptions =

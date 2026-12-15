@@ -2223,6 +2223,22 @@ describe('Router#url()', () => {
     );
   });
 
+  it('keeps trailing positional wildcard segments with or without URL options', () => {
+    const router = new Router();
+    const path = '/users/:id/files/*path';
+    const segments = ['a/b', 'two words'];
+    router.get('files', path, () => {});
+
+    assert.strictEqual(
+      router.url('files', 123, segments),
+      '/users/123/files/a%2Fb/two%20words'
+    );
+    assert.strictEqual(
+      Router.url(path, 123, segments, { query: { download: 1 } }),
+      '/users/123/files/a%2Fb/two%20words?download=1'
+    );
+  });
+
   it('generates static URLs with wildcard arrays', () => {
     assert.strictEqual(
       Router.url('/users/:id/files/*path', {
