@@ -32,10 +32,6 @@ import type {
   RouterWithMethods
 } from './types';
 
-const httpMethods = getAllHttpMethods();
-const MIDDLEWARE_BOUNDARY_PATH = String.raw`(?:\/|$)`;
-const MIDDLEWARE_WILDCARD_PATH = '{/*rest}';
-
 // Public instance type and default export type surface.
 // These are intentionally declared in the type namespace (and can reference RouterImpl below).
 export type RouterInstance<
@@ -302,8 +298,7 @@ class RouterImplementation<
       } else {
         this._registerMiddleware(
           currentMiddleware as RouterMiddleware<StateT, ContextT>,
-          explicitPath,
-          hasExplicitPath
+          explicitPath
         );
       }
     }
@@ -373,11 +368,6 @@ class RouterImplementation<
 
     const clonedRouter = this._cloneRouter(nestedRouter);
 
-    const isMountPathHasParameters = this._hasPathParameters(mountPath);
-    const isRouterPrefixHasParameters = this._hasPathParameters(
-      this.opts.prefix
-    );
-
     // The same router can be mounted more than once: each mount gets router
     // ids of its own, so that middleware of one mount stays with its routes.
     const mountedRouters = new Map<symbol, symbol>();
@@ -398,17 +388,10 @@ class RouterImplementation<
       const clonedLayer = this._cloneLayer(nestedLayer);
 
       if (mountPath && typeof mountPath === 'string') {
-        clonedLayer.setPrefix(mountPath);
+        this._prefixLayer(clonedLayer, mountPath);
       }
       if (this.opts.prefix) {
-        clonedLayer.setPrefix(this.opts.prefix);
-      }
-
-      if (
-        clonedLayer.methods.length === 0 &&
-        (isMountPathHasParameters || isRouterPrefixHasParameters)
-      ) {
-        clonedLayer.opts.ignoreCaptures = false;
+        this._prefixLayer(clonedLayer, this.opts.prefix);
       }
 
       // (a router of another copy of this package has layers without these)
@@ -497,57 +480,15 @@ class RouterImplementation<
    */
   private _registerMiddleware(
     middleware: RouterMiddleware<StateT, ContextT>,
-    explicitPath?: string | RegExp,
-    hasExplicitPath?: boolean
+    explicitPath: string | RegExp = ''
   ): void {
-    const isPrefixHasParameters = this._hasPathParameters(this.opts.prefix);
-
-    // `router.use('/admin/', fn)` is for `/admin` and below, as without the
-    // slash: with it the path matched `/admin/`, not `/admin/users`.
-    // (not with a wildcard, whose value the slash can end)
-    if (typeof explicitPath === 'string' && !explicitPath.includes('*')) {
-      explicitPath = explicitPath.replace(/(?<=[^/\\])\/+$/, '');
-    }
-
-    const effectiveExplicitPath = (() => {
-      if (explicitPath !== undefined) return explicitPath;
-      if (isPrefixHasParameters) return '';
-      return;
-    })();
-
-    const isEffectiveHasExplicitPath =
-      hasExplicitPath || (explicitPath === undefined && isPrefixHasParameters);
-
-    const { path: middlewarePath, pathAsRegExp } =
-      this._determineMiddlewarePath(effectiveExplicitPath);
-
-    let finalPath: string | RegExp = middlewarePath;
-    let isUsePathToRegexp = pathAsRegExp;
-
-    const isRootPath = isEffectiveHasExplicitPath && middlewarePath === '/';
-
-    if (isEffectiveHasExplicitPath && typeof middlewarePath === 'string') {
-      finalPath = middlewarePath;
-      isUsePathToRegexp = false;
-    }
-
-    const ignoreWildcardParameter =
-      effectiveExplicitPath === '' &&
-      middlewarePath === MIDDLEWARE_WILDCARD_PATH
-        ? 'rest'
-        : undefined;
-
-    const middlewareLayer = this.register(finalPath, [], middleware, {
-      end: isRootPath,
-      ignoreCaptures: !isEffectiveHasExplicitPath && !isPrefixHasParameters,
-      ignoreWildcardParameter,
-      pathAsRegExp: isUsePathToRegexp
-    });
-
-    // (a subclass can return something else from `register()`)
-    if (middlewareLayer instanceof Layer) {
-      middlewareLayer.pathless = !effectiveExplicitPath;
-    }
+    const pathAsRegExp = explicitPath instanceof RegExp;
+    const keepTrailingSlash = pathAsRegExp || explicitPath.includes('*');
+    const path = keepTrailingSlash
+      ? explicitPath
+      : explicitPath.replace(/(?<=[^/\\])\/+$/, '');
+    const end = path === '/';
+    this.register(path, [], middleware, { end, pathAsRegExp });
   }
 
   /**
@@ -568,38 +509,16 @@ class RouterImplementation<
     return this;
   }
 
-  private _determineMiddlewarePath(explicitPath?: string | RegExp): {
-    path: string | RegExp;
-    pathAsRegExp: boolean;
-  } {
-    if (explicitPath === '') {
-      return { path: MIDDLEWARE_WILDCARD_PATH, pathAsRegExp: false };
-    }
-    if (explicitPath === undefined) {
-      return { path: MIDDLEWARE_BOUNDARY_PATH, pathAsRegExp: true };
-    }
-
-    const isPathAsRegExp = typeof explicitPath !== 'string';
-    return { path: explicitPath, pathAsRegExp: isPathAsRegExp };
-  }
-
-  private _hasPathParameters(path: string | RegExp = ''): boolean {
-    if (typeof path !== 'string' || !path) return false;
-
-    const { keys } = compilePathToRegexp(path, this.opts);
-    return keys.length > 0;
-  }
-
   private _updatePrefix(currentPrefix: string): void {
     const previousPrefix = this.opts.prefix || '';
     const normalizedPrefix = currentPrefix.replace(/\/$/, '');
-    const isPrefixHasParameters = this._hasPathParameters(normalizedPrefix);
 
+    compilePathToRegexp(normalizedPrefix, this.opts);
     this.opts.prefix = normalizedPrefix;
 
     for (const route of this.stack) {
-      this._updateRoutePrefix(route, previousPrefix);
-      this._updateRouteCaptureOptions(route, isPrefixHasParameters);
+      route.path = this._getUnprefixedPath(route, previousPrefix);
+      this._prefixLayer(route, normalizedPrefix);
     }
   }
 
@@ -609,37 +528,22 @@ class RouterImplementation<
   ): string | RegExp {
     if (typeof route.path !== 'string' || !previousPrefix) return route.path;
 
-    const prefixedMiddlewarePaths = new Set([
-      previousPrefix + MIDDLEWARE_BOUNDARY_PATH,
-      previousPrefix + MIDDLEWARE_WILDCARD_PATH
-    ]);
     const stripBoundary = previousPrefix + '/';
     const isExactPrefix = route.path === previousPrefix;
+    const isPathlessPrefix = isExactPrefix && route.pathless;
+    if (isPathlessPrefix) return '';
     const hasPrefixBoundary = route.path.startsWith(stripBoundary);
-    const isPathlessMiddleware =
-      route.methods.length === 0 && prefixedMiddlewarePaths.has(route.path);
-    const hasReplaceablePrefix =
-      isExactPrefix || hasPrefixBoundary || isPathlessMiddleware;
+    const hasReplaceablePrefix = isExactPrefix || hasPrefixBoundary;
     if (!hasReplaceablePrefix) return route.path;
 
     return route.path.slice(previousPrefix.length) || '/';
   }
 
-  private _updateRoutePrefix(
-    route: Layer<StateT, ContextT>,
-    previousPrefix: string
-  ): void {
-    route.path = this._getUnprefixedPath(route, previousPrefix);
-    route.setPrefix(this.opts.prefix || '');
-  }
-
-  private _updateRouteCaptureOptions(
-    route: Layer<StateT, ContextT>,
-    isPrefixHasParameters: boolean
-  ): void {
-    if (route.methods.length === 0 && isPrefixHasParameters) {
-      route.opts.ignoreCaptures = false;
-    }
+  private _prefixLayer(route: Layer<StateT, ContextT>, prefix: string): void {
+    route.setPrefix(prefix);
+    const hasMiddlewareParams =
+      route.methods.length === 0 && route.paramNames.length > 0;
+    if (hasMiddlewareParams) route.opts.ignoreCaptures = false;
   }
 
   /**
@@ -769,7 +673,6 @@ class RouterImplementation<
     matchedLayers: Layer<StateT, ContextT>[]
   ): void {
     const context_ = context as RouterContext<StateT, ContextT>;
-    // (`findLast`, not `toReversed().find`: Node.js 18 has no `toReversed`)
     const routeLayer = matchedLayers.findLast(
       (layer) => layer.methods.length > 0
     );
@@ -818,43 +721,30 @@ class RouterImplementation<
       layersToExecute = matchedLayers;
     }
 
-    let routes: Layer<StateT, ContextT>[] | undefined;
-    const hasRoute = (middleware: Layer<StateT, ContextT>) => {
-      routes ??= layersToExecute.filter((layer) => layer.methods.length > 0);
-      return routes.some((route) =>
-        route.routers?.includes(middleware.routers[0])
-      );
+    let routes: Map<symbol, Layer<StateT, ContextT>> | undefined;
+    const routeFor = (layer: Layer<StateT, ContextT>) => {
+      routes ??= this._routesByRouter(layersToExecute);
+      const route = routes.get(layer.routers[0]);
+      return route;
     };
 
-    // `router.use(fn)` runs for every route of its router and of the routers
-    // nested in it, whatever their paths: a RegExp route (which takes no
-    // prefix), a path without a leading slash (`/api` + `.json`), a nested
-    // router with other options, a router mounted at `/`.
-    const forcedMiddleware = layerMatch.unmatchedMiddleware?.filter(
-      (middleware) => hasRoute(middleware)
-    );
-    if (forcedMiddleware && forcedMiddleware.length > 0) {
-      // (each one where it is in the stack, among the layers that matched)
-      layersToExecute = [...layersToExecute];
-      for (const middleware of forcedMiddleware) {
-        const stackIndex = this.stack.indexOf(middleware);
-        const nextIndex = layersToExecute.findIndex(
-          (layer) => this.stack.indexOf(layer) > stackIndex
-        );
-        layersToExecute.splice(
-          nextIndex === -1 ? layersToExecute.length : nextIndex,
-          0,
-          middleware
-        );
-      }
+    const missing = layerMatch.unmatchedMiddleware?.filter(routeFor);
+    let forced: Set<Layer<StateT, ContextT>> | undefined;
+    if (missing?.length) {
+      forced = new Set(missing);
+      layersToExecute = this._mergeMiddleware(layersToExecute, missing);
     }
 
     const middlewareChain: RouterMiddleware<StateT, ContextT>[] = [];
 
     for (const layer of layersToExecute) {
       const metadataLayer = chosenLayer ?? layer;
-      const isForced = forcedMiddleware?.includes(layer) === true;
-      const decodedPath = layerMatch.decodedPaths?.get(layer);
+      const isForced = forced?.has(layer);
+      const needsPrefix = layer.pathless && layer.paramNames.length > 0;
+      const route = needsPrefix ? routeFor(layer) : undefined;
+      const decodedPath = route
+        ? undefined
+        : layerMatch.decodedPaths?.get(layer);
       const matchedPath = decodedPath?.path ?? requestPath;
       middlewareChain.push(
         (
@@ -865,7 +755,9 @@ class RouterImplementation<
           next: () => Promise<unknown>
         ) => {
           const routerContext = context as RouterContext<StateT, ContextT>;
-          routerContext.captures = isForced ? [] : layer.captures(matchedPath);
+          routerContext.captures = isForced
+            ? []
+            : layer.captures(matchedPath, route);
           routerContext.request.params = layer.params(
             requestPath,
             routerContext.captures || [],
@@ -895,6 +787,42 @@ class RouterImplementation<
     }
 
     return middlewareChain;
+  }
+
+  private _routesByRouter(layers: Layer<StateT, ContextT>[]) {
+    const routes = new Map<symbol, Layer<StateT, ContextT>>();
+    const record = (layer: Layer<StateT, ContextT>) => {
+      for (const id of layer.routers ?? []) {
+        const hasRoute = routes.has(id);
+        if (!hasRoute) routes.set(id, layer);
+      }
+    };
+    for (const layer of layers) {
+      const isRoute = layer.methods.length > 0;
+      if (isRoute) record(layer);
+    }
+    return routes;
+  }
+
+  private _mergeMiddleware(layers: typeof this.stack, missing: typeof layers) {
+    // Keep the order returned by match(), including layers added by a subclass.
+    const positions = new Map(layers.map((layer, index) => [layer, index]));
+    const groups = layers.map((layer) => [layer]);
+    let start = 0;
+    let end = 0;
+    for (const layer of this.stack) {
+      const isMissing = layer === missing[end];
+      if (isMissing) end++;
+      const index = positions.get(layer);
+      const insertBefore = start < end && index !== undefined;
+      if (!insertBefore) continue;
+      groups[index] = [...missing.slice(start, end), layer];
+      start = end;
+      const complete = end === missing.length;
+      if (complete) break;
+    }
+    const result = [...groups, missing.slice(start)].flat();
+    return result;
   }
 
   /**
@@ -1499,17 +1427,6 @@ class RouterImplementation<
       }
     }
 
-    // (only the middleware that has a matched route of its router is kept)
-    const matchedRoutes = matchResult.pathAndMethod.filter(
-      (layer) => layer.methods.length > 0
-    );
-    layerMatch.unmatchedMiddleware = layerMatch.unmatchedMiddleware?.filter(
-      (middleware) =>
-        matchedRoutes.some((route) =>
-          route.routers?.includes(middleware.routers[0])
-        )
-    );
-
     if (layerMatch.unmatchedMiddleware?.length || layerMatch.decodedPaths) {
       this._layerMatches.set(matchResult, layerMatch);
     }
@@ -1847,6 +1764,8 @@ interface RouterConstructor {
 
   readonly prototype: Router;
 }
+
+const httpMethods = getAllHttpMethods();
 
 export const Router: RouterConstructor =
   RouterImplementation as unknown as RouterConstructor;

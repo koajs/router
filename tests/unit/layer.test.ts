@@ -428,7 +428,7 @@ describe('Layer', () => {
       ];
 
       for (const [prefix, inside, outside] of cases) {
-        // (how `router.use(fn)` is stored)
+        // Older routers stored pathless middleware as a raw boundary.
         const layer = new Layer(String.raw`(?:\/|$)`, [], [() => {}], {
           end: false,
           pathAsRegExp: true

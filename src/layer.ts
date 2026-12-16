@@ -68,7 +68,7 @@ export default class Layer<
    * every route of the router it was registered on
    * @internal
    */
-  pathless = false;
+  readonly pathless: boolean;
 
   /**
    * The router this layer was registered on, then every router it was
@@ -101,6 +101,7 @@ export default class Layer<
     options: LayerOptions = {}
   ) {
     this.methods = this._normalizeHttpMethods(methods);
+    this.pathless = this.methods.length === 0 && path === '';
 
     // Middleware is matched whatever the case of the request path: a router
     // that is case sensitive can hold routes that are not (a nested router,
@@ -280,9 +281,14 @@ export default class Layer<
    * @returns Array of captured values
    * @private
    */
-  captures(path: string): string[] {
+  captures(path: string, route?: Layer<StateT, ContextT>): string[] {
     if (this.opts.ignoreCaptures) {
       return [];
+    }
+
+    if (route) {
+      const prefix = this._prefixCaptures(path, route);
+      return prefix;
     }
 
     const regexp =
@@ -296,6 +302,22 @@ export default class Layer<
 
     const match = regexp.exec(path);
     return match ? match.slice(1) : [];
+  }
+
+  private _prefixCaptures(
+    path: string,
+    route: Layer<StateT, ContextT>
+  ): string[] {
+    // Optional branches reuse key objects. A repeated name has its own key.
+    const captures = route.captures(path);
+    const values = new Map<Key, string>();
+    route.paramNames.forEach((key, index) => {
+      const value = values.get(key) ?? captures[index];
+      values.set(key, value);
+    });
+    const prefixCount = new Set(this.paramNames).size;
+    const prefix = [...values.values()].slice(0, prefixCount);
+    return prefix;
   }
 
   /**
@@ -544,6 +566,12 @@ export default class Layer<
       },
       next: Parameters<RouterMiddleware<StateT, ContextT, BodyT>>[1]
     ) => {
+      const hasParameter = Object.hasOwn(context.params, parameterName);
+      if (!hasParameter) {
+        const downstream = next();
+        return downstream;
+      }
+
       if (!context._matchedParams) {
         context._matchedParams = new WeakMap();
       }
@@ -649,14 +677,7 @@ export default class Layer<
     const isPathIsRawRegex =
       this.opts.pathAsRegExp === true && typeof this.path === 'string';
 
-    // Pathless middleware (`router.use(fn)`) is stored as a raw regular
-    // expression, and a prefix is path-to-regexp syntax. The two are joined
-    // as text only when the prefix is plain text, which a regular expression
-    // matches too. With a parameter, an optional group (`/api{/v1}`), a wildcard
-    // (`/api/*tenant`) or a character such as `$` it does not: it would
-    // match no request, and the middleware would be skipped while the routes
-    // under the same prefix still match. The middleware is converted to
-    // path-to-regexp syntax then.
+    // Older routers stored pathless middleware as a raw regular expression.
     const isPrefixPathSyntax = /[!$()*+:?[\\\]^{}]/.test(prefixPath);
 
     if (isPrefixPathSyntax && isPathIsRawRegex) {

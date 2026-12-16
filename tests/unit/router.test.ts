@@ -8,10 +8,10 @@ import http from 'node:http';
 import path from 'node:path';
 
 import Koa from 'koa';
-import methods from 'methods';
 import request from 'supertest';
 
 import Router, {
+  createParameterValidationMiddleware,
   RouterMiddleware,
   RouterParameterMiddleware,
   RouterEvents
@@ -1152,6 +1152,8 @@ it('parameter added to request in ctx with sub router', async () => {
 });
 
 describe('Router#[verb]()', () => {
+  const methods = http.METHODS.map((method) => method.toLowerCase());
+
   it('registers route specific to HTTP verb', () => {
     const app = new Koa();
     const router = new Router();
@@ -2407,6 +2409,19 @@ describe('Router#url()', () => {
 });
 
 describe('Router#param()', () => {
+  it('skips the handler when an optional route parameter is absent', async () => {
+    const router = new Router();
+    router.param('id', () => {
+      assert.fail('Expected no id handler for the collection');
+    });
+    router.get('/users{/:id}', (ctx) => {
+      ctx.body = 'all users';
+    });
+
+    const app = new Koa().use(router.routes());
+    await request(app.callback()).get('/users').expect(200, 'all users');
+  });
+
   it('runs parameter middleware', async () => {
     const app = new Koa();
     const router = new Router();
@@ -3823,10 +3838,12 @@ describe('Router#prefix', () => {
         new Router().use(prefix, new Router().use(router.routes()).routes())
     };
 
+    const unversioned = {};
+    const versioned = { version: 'v1' };
+    const versions = { '/api': unversioned, '/api/v1': versioned };
     const prefixes: Array<{
       prefix: string;
-      // request prefix -> the params it carries (`null`: not asserted)
-      inside: Record<string, Record<string, string> | null>;
+      inside: Record<string, Record<string, string>>;
       // request prefixes that are not under the prefix
       outside: string[];
     }> = [
@@ -3837,10 +3854,7 @@ describe('Router#prefix', () => {
       },
       {
         prefix: '/api{/:version}',
-        // (without the optional segment, the middleware cannot tell the
-        //  first segment of the route from a version: only that it runs is
-        //  asserted)
-        inside: { '/api': null, '/api/v1': { version: 'v1' } },
+        inside: versions,
         outside: ['/apiv1', '/api/v1/v2']
       },
       {
@@ -3909,26 +3923,18 @@ describe('Router#prefix', () => {
               .set('authorization', 'allowed')
               .expect(200);
             assert.strictEqual(router.guardCalls(), before + 1);
-            if (params) {
-              assert.deepStrictEqual(allowed.body, {
-                guard: params,
-                route: params
-              });
-            }
+            assert.deepStrictEqual(allowed.body, {
+              guard: params,
+              route: params
+            });
 
-            // (a wildcard prefix ends where the route says, so with more
-            //  than one segment after it only the route's params are asserted)
             const posted = await client
               .post(`${at}/items/7`)
               .set('Connection', 'close')
               .set('authorization', 'allowed')
               .expect(200);
-            if (params) {
-              assert.deepStrictEqual(posted.body.route, {
-                ...params,
-                item: '7'
-              });
-            }
+            const route = { ...params, item: '7' };
+            assert.deepStrictEqual(posted.body, { guard: params, route });
           }
 
           for (const at of outside) {
@@ -5428,7 +5434,11 @@ describe('guards are not skipped', () => {
         };
       const router = new Router({ prefix: '/api' });
       router.use('', record('empty path'));
-      router.get(/^\/re$/, (ctx, next) => {
+      router.use('/other', record('unrelated path'));
+      router.use(/^\/re$/, record('matched'));
+      router.use(record('before the route'));
+      router.post(/^\/re$/, record('wrong method'));
+      router.get(/^\/re$/, record('route'), (ctx, next) => {
         ctx.body = 'secret';
         return next();
       });
@@ -5438,7 +5448,13 @@ describe('guards are not skipped', () => {
         .get('/re')
         .set('Connection', 'close')
         .expect(200, 'secret');
-      assert.deepStrictEqual(seen, ['empty path', 'after the route']);
+      assert.deepStrictEqual(seen, [
+        'empty path',
+        'matched',
+        'before the route',
+        'route',
+        'after the route'
+      ]);
     });
 
     it('three levels deep, and with exclusive by specificity', async () => {
@@ -5494,6 +5510,25 @@ describe('guards are not skipped', () => {
         .get('/secret')
         .set('Connection', 'close')
         .expect(200, 'secret');
+    });
+
+    it('captures a parent parameter for middleware from an older router', async () => {
+      const child = new Router();
+      const capture: RouterMiddleware = async (ctx, next) => {
+        ctx.state.organization = ctx.params.organization;
+        await next();
+      };
+      const options = { pathAsRegExp: true, end: false, ignoreCaptures: true };
+      const boundary = String.raw`(?:\/|$)`;
+      const layer = new Layer(boundary, [], capture, options);
+      child.stack = [layer];
+      child.get('/settings', (ctx) => {
+        ctx.body = ctx.state.organization;
+      });
+      const parent = new Router();
+      parent.use('/:organization', child.routes());
+      await client(parent).get('/acme/settings').expect(200, 'acme');
+      assert.strictEqual(layer.opts.ignoreCaptures, true);
     });
 
     it('with a layer of another copy of this package on its stack', async () => {
@@ -5992,6 +6027,66 @@ describe('guards are not skipped', () => {
   });
 
   describe('prefix parameters', () => {
+    it('validates an optional prefix parameter only when present', async () => {
+      const router = new Router({ prefix: '/api{/:version}' });
+      const validateVersion = createParameterValidationMiddleware(
+        'version',
+        /^v\d+$/
+      );
+      router.param('version', validateVersion);
+      router.use(async (ctx, next) => {
+        ctx.state.prefix = ctx.params;
+        await next();
+      });
+      router.get('/items/:item', (ctx) => {
+        ctx.body = ctx.state.prefix;
+      });
+
+      const agent = client(router);
+      await agent.get('/api/items/7').expect(200, {});
+      await agent.get('/api/v1/items/7').expect(200, { version: 'v1' });
+      await agent.get('/api/wrong/items/7').expect(400);
+    });
+
+    it('keeps an omitted prefix parameter separate from a route parameter with the same name', async () => {
+      const child = new Router();
+      child.use(async (ctx, next) => {
+        ctx.state.prefix = ctx.params;
+        await next();
+      });
+      child.get('/items/:id', (ctx) => {
+        const { prefix } = ctx.state;
+        const { id } = ctx.params;
+        ctx.body = { prefix, id };
+      });
+      const parent = new Router();
+      parent.use('/api{/:id}', child.routes());
+      const agent = client(parent);
+      const prefix = { id: 'v1' };
+      const omitted = await agent.get('/api/items/7').expect(200);
+      assert.deepStrictEqual(omitted.body.prefix, {});
+      assert.strictEqual(omitted.body.id, '7');
+      await agent.get('/api/v1/items/7').expect(200, { prefix, id: '7' });
+    });
+
+    it('keeps a user-defined wildcard named rest on the selected route', async () => {
+      const router = new Router({ prefix: '/api/*rest', exclusive: true });
+      router.use(async (ctx, next) => {
+        ctx.state.prefix = ctx.params.rest;
+        await next();
+      });
+      router.get('/:page', () => {
+        assert.fail('Expected the last route');
+      });
+      router.get('/items/:item', (ctx) => {
+        const { prefix } = ctx.state;
+        const { rest, item } = ctx.params;
+        ctx.body = { prefix, rest, item };
+      });
+      const expected = { prefix: 'a/b', rest: 'a/b', item: '7' };
+      await client(router).get('/api/a/b/items/7').expect(200, expected);
+    });
+
     it('keep the value of the prefix when the route uses the name again', async () => {
       const seen: Array<Record<string, string>> = [];
       const router = new Router({ prefix: '/users/:id' });
