@@ -25,7 +25,9 @@ concurrency:
 jobs:
   build:
     name: Validate and build
-    runs-on: ubuntu-slim
+    # (not ubuntu-slim: oxlint with a JS plugin reserves more memory than that
+    # runner allows, and aborts in `fixed_size.rs`)
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
