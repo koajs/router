@@ -9,6 +9,7 @@ import {
 } from './utils/parameter-helpers';
 import { compilePathToRegexp } from './utils/path-to-regexp-wrapper';
 import { debug } from './utils/debug';
+import { safeDecodeURIComponent } from './utils/safe-decode-uri-components';
 import {
   RouterEvents,
   RouterEventEmitter,
@@ -58,6 +59,35 @@ type RouterComposedMiddleware<
 };
 
 /**
+ * A request path with percent-encoded characters decoded
+ */
+type DecodedPath = {
+  path: string;
+
+  /**
+   * Whether every escape that can be decoded is: what a parameter captures
+   * from the path is its value then, and is not to be decoded once more
+   */
+  isDecoded: boolean;
+};
+
+/**
+ * What `match()` found besides its result, for the dispatch of the request
+ */
+type LayerMatch<StateT, ContextT> = {
+  /**
+   * Pathless middleware that did not match the path
+   */
+  unmatchedMiddleware?: Layer<StateT, ContextT>[];
+
+  /**
+   * The form of the path that middleware matched, when it did not match the
+   * path as requested (see `_getDecodedPaths()`)
+   */
+  decodedPaths?: Map<Layer<StateT, ContextT>, DecodedPath>;
+};
+
+/**
  * @module koa-router
  */
 class RouterImplementation<
@@ -81,6 +111,21 @@ class RouterImplementation<
    */
   private _events: RouterEventEmitter<StateT, ContextT> =
     new RouterEventEmitter();
+
+  /**
+   * What the layers of this router are marked with (`layer.routers`)
+   * @internal
+   */
+  private _id: symbol = Symbol('router');
+
+  /**
+   * What `match()` found besides the result it returned
+   * @internal
+   */
+  private _layerMatches = new WeakMap<
+    MatchResult<StateT, ContextT>,
+    LayerMatch<StateT, ContextT>
+  >();
 
   /**
    * Create a new router.
@@ -333,6 +378,17 @@ class RouterImplementation<
       this.opts.prefix
     );
 
+    // The same router can be mounted more than once: each mount gets router
+    // ids of its own, so that middleware of one mount stays with its routes.
+    const mountedRouters = new Map<symbol, symbol>();
+    const getMountedRouter = (router: symbol): symbol => {
+      if (!mountedRouters.has(router)) {
+        mountedRouters.set(router, Symbol('router'));
+      }
+
+      return mountedRouters.get(router)!;
+    };
+
     for (
       let routeIndex = 0;
       routeIndex < clonedRouter.stack.length;
@@ -353,6 +409,20 @@ class RouterImplementation<
         (isMountPathHasParameters || isRouterPrefixHasParameters)
       ) {
         clonedLayer.opts.ignoreCaptures = false;
+      }
+
+      // (a router of another copy of this package has layers without these)
+      clonedLayer.routers = [
+        ...(nestedLayer.routers ?? []).map((router) =>
+          getMountedRouter(router)
+        ),
+        this._id
+      ];
+
+      // The routes of a nested router keep its `host`
+      clonedLayer.hosts = [...(nestedLayer.hosts ?? [])];
+      if (nestedRouter.host) {
+        clonedLayer.hosts.push(nestedRouter.host);
       }
 
       this.stack.push(clonedLayer);
@@ -432,6 +502,13 @@ class RouterImplementation<
   ): void {
     const isPrefixHasParameters = this._hasPathParameters(this.opts.prefix);
 
+    // `router.use('/admin/', fn)` is for `/admin` and below, as without the
+    // slash: with it the path matched `/admin/`, not `/admin/users`.
+    // (not with a wildcard, whose value the slash can end)
+    if (typeof explicitPath === 'string' && !explicitPath.includes('*')) {
+      explicitPath = explicitPath.replace(/(?<=[^/\\])\/+$/, '');
+    }
+
     const effectiveExplicitPath = (() => {
       if (explicitPath !== undefined) return explicitPath;
       if (isPrefixHasParameters) return '';
@@ -460,12 +537,17 @@ class RouterImplementation<
         ? 'rest'
         : undefined;
 
-    this.register(finalPath, [], middleware, {
+    const middlewareLayer = this.register(finalPath, [], middleware, {
       end: isRootPath,
       ignoreCaptures: !isEffectiveHasExplicitPath && !isPrefixHasParameters,
       ignoreWildcardParameter,
       pathAsRegExp: isUsePathToRegexp
     });
+
+    // (a subclass can return something else from `register()`)
+    if (middlewareLayer instanceof Layer) {
+      middlewareLayer.pathless = !effectiveExplicitPath;
+    }
   }
 
   /**
@@ -587,7 +669,11 @@ class RouterImplementation<
 
       const requestPath = this._getRequestPath(context);
 
-      const matchResult = this.match(requestPath, context.method);
+      const matchResult = this.match(
+        requestPath,
+        context.method,
+        context.host ?? ''
+      );
 
       this._storeMatchedRoutes(context, matchResult);
       context.router = this;
@@ -618,7 +704,8 @@ class RouterImplementation<
 
       const middlewareChain = this._buildMiddlewareChain(
         matchedLayers,
-        requestPath
+        requestPath,
+        this._layerMatches.get(matchResult)
       );
       return compose(middlewareChain)(
         context as RouterContext<StateT, ContextT>,
@@ -682,9 +769,10 @@ class RouterImplementation<
     matchedLayers: Layer<StateT, ContextT>[]
   ): void {
     const context_ = context as RouterContext<StateT, ContextT>;
-    const routeLayer = matchedLayers
-      .toReversed()
-      .find((layer) => layer.methods.length > 0);
+    // (`findLast`, not `toReversed().find`: Node.js 18 has no `toReversed`)
+    const routeLayer = matchedLayers.findLast(
+      (layer) => layer.methods.length > 0
+    );
 
     if (routeLayer) {
       context_._matchedRoute = routeLayer.path as string;
@@ -701,7 +789,8 @@ class RouterImplementation<
    */
   private _buildMiddlewareChain(
     matchedLayers: Layer<StateT, ContextT>[],
-    requestPath: string
+    requestPath: string,
+    layerMatch: LayerMatch<StateT, ContextT> = {}
   ): RouterMiddleware<StateT, ContextT>[] {
     let layersToExecute: Layer<StateT, ContextT>[];
     let chosenLayer: Layer<StateT, ContextT> | undefined;
@@ -729,10 +818,44 @@ class RouterImplementation<
       layersToExecute = matchedLayers;
     }
 
+    let routes: Layer<StateT, ContextT>[] | undefined;
+    const hasRoute = (middleware: Layer<StateT, ContextT>) => {
+      routes ??= layersToExecute.filter((layer) => layer.methods.length > 0);
+      return routes.some((route) =>
+        route.routers?.includes(middleware.routers[0])
+      );
+    };
+
+    // `router.use(fn)` runs for every route of its router and of the routers
+    // nested in it, whatever their paths: a RegExp route (which takes no
+    // prefix), a path without a leading slash (`/api` + `.json`), a nested
+    // router with other options, a router mounted at `/`.
+    const forcedMiddleware = layerMatch.unmatchedMiddleware?.filter(
+      (middleware) => hasRoute(middleware)
+    );
+    if (forcedMiddleware && forcedMiddleware.length > 0) {
+      // (each one where it is in the stack, among the layers that matched)
+      layersToExecute = [...layersToExecute];
+      for (const middleware of forcedMiddleware) {
+        const stackIndex = this.stack.indexOf(middleware);
+        const nextIndex = layersToExecute.findIndex(
+          (layer) => this.stack.indexOf(layer) > stackIndex
+        );
+        layersToExecute.splice(
+          nextIndex === -1 ? layersToExecute.length : nextIndex,
+          0,
+          middleware
+        );
+      }
+    }
+
     const middlewareChain: RouterMiddleware<StateT, ContextT>[] = [];
 
     for (const layer of layersToExecute) {
       const metadataLayer = chosenLayer ?? layer;
+      const isForced = forcedMiddleware?.includes(layer) === true;
+      const decodedPath = layerMatch.decodedPaths?.get(layer);
+      const matchedPath = decodedPath?.path ?? requestPath;
       middlewareChain.push(
         (
           context: ParameterizedContext<
@@ -742,11 +865,12 @@ class RouterImplementation<
           next: () => Promise<unknown>
         ) => {
           const routerContext = context as RouterContext<StateT, ContextT>;
-          routerContext.captures = layer.captures(requestPath);
+          routerContext.captures = isForced ? [] : layer.captures(matchedPath);
           routerContext.request.params = layer.params(
             requestPath,
             routerContext.captures || [],
-            routerContext.params
+            routerContext.params,
+            decodedPath?.isDecoded
           );
           routerContext.params = routerContext.request.params;
           routerContext.routerPath = metadataLayer.path as string;
@@ -759,11 +883,53 @@ class RouterImplementation<
 
           return next();
         },
-        ...(layer.stack as RouterMiddleware<StateT, ContextT>[])
+        // (middleware that did not match the path has no parameters of its
+        // own for `router.param()` handlers)
+        ...((isForced
+          ? layer.stack.filter(
+              (middleware) =>
+                !('param' in middleware && '_originalFn' in middleware)
+            )
+          : layer.stack) as RouterMiddleware<StateT, ContextT>[])
       );
     }
 
     return middlewareChain;
+  }
+
+  /**
+   * The forms of a request path that middleware is matched against besides
+   * the path itself. Route parameters are percent-decoded for the handlers,
+   * so middleware must not be passed by encoding a character: `/%61dmin`
+   * reaches `/:section` as `admin`, and is matched by
+   * `router.use('/admin', fn)`.
+   * @private
+   */
+  private _getDecodedPaths(path: string): DecodedPath[] {
+    return [
+      // unreserved characters only, for a middleware path that has an escape
+      // itself (`/my%20files`)
+      {
+        path: path.replaceAll(
+          /%(?:2[de]|3\d|[46][1-9a-f]|[57][\da]|5f|7e)/gi,
+          (escape) => String.fromCodePoint(Number.parseInt(escape.slice(1), 16))
+        ),
+        isDecoded: false
+      },
+      // all but the slash and the percent sign: the segments of the path
+      // stay as a route reads them (`a%2Fb` is one segment)
+      {
+        path: path.replaceAll(
+          /(?:%(?!2f|25)[\da-f]{2})+/gi,
+          safeDecodeURIComponent
+        ),
+        isDecoded: false
+      },
+      {
+        path: path.replaceAll(/(?:%[\da-f]{2})+/gi, safeDecodeURIComponent),
+        isDecoded: true
+      }
+    ].filter((decodedPath) => decodedPath.path !== path);
   }
 
   routes(): RouterComposedMiddleware<StateT, ContextT> {
@@ -1156,6 +1322,7 @@ class RouterImplementation<
 
     applyAllParameterMiddleware<StateT, ContextT>(routeLayer, this.params);
 
+    routeLayer.routers = [this._id];
     this.stack.push(routeLayer);
 
     debug('defined route %s %s', routeLayer.methods, routeLayer.path);
@@ -1262,27 +1429,62 @@ class RouterImplementation<
    *
    * @param path - Request path
    * @param method - HTTP method
+   * @param host - Request host, for the routes of nested routers that have
+   *   a `host` (they match any host when it is not given)
    * @returns Match result with matched layers
    * @private
    */
-  match(path: string, method: string): MatchResult<StateT, ContextT> {
+  match(
+    path: string,
+    method: string,
+    host?: string
+  ): MatchResult<StateT, ContextT> {
     const matchResult: MatchResult<StateT, ContextT> = {
       path: [],
       pathAndMethod: [],
       route: false
     };
+    const layerMatch: LayerMatch<StateT, ContextT> = {};
 
     // Normalize method to uppercase for consistent comparison
     const normalizedMethod = method.toUpperCase();
 
+    const hasEscapes = path.includes('%');
+    let decodedPaths: DecodedPath[] | undefined;
+
     for (const layer of this.stack) {
       debug('test %s %s', layer.path, layer.regexp);
 
-      const isPathMatch = layer.match(path);
+      const isMiddleware = layer.methods.length === 0;
+
+      // (the routes of a nested router are for its `host`; its middleware
+      // runs for the routes it matches on any host, as before)
+      if (
+        !isMiddleware &&
+        layer.hosts?.length > 0 &&
+        host !== undefined &&
+        !layer.hosts.every((layerHost) => this._isHostMatch(layerHost, host))
+      ) {
+        continue;
+      }
+
+      let isPathMatch = layer.match(path);
+
+      if (!isPathMatch && isMiddleware && hasEscapes) {
+        decodedPaths ??= this._getDecodedPaths(path);
+        const decodedPath = decodedPaths.find((decoded) =>
+          layer.match(decoded.path)
+        );
+
+        if (decodedPath !== undefined) {
+          isPathMatch = true;
+          (layerMatch.decodedPaths ??= new Map()).set(layer, decodedPath);
+        }
+      }
+
       if (isPathMatch) {
         matchResult.path.push(layer);
 
-        const isMiddleware = layer.methods.length === 0;
         const isMatchesMethod = layer.methods.includes(normalizedMethod);
 
         if (isMiddleware || isMatchesMethod) {
@@ -1292,7 +1494,24 @@ class RouterImplementation<
             matchResult.route = true;
           }
         }
+      } else if (layer.pathless) {
+        (layerMatch.unmatchedMiddleware ??= []).push(layer);
       }
+    }
+
+    // (only the middleware that has a matched route of its router is kept)
+    const matchedRoutes = matchResult.pathAndMethod.filter(
+      (layer) => layer.methods.length > 0
+    );
+    layerMatch.unmatchedMiddleware = layerMatch.unmatchedMiddleware?.filter(
+      (middleware) =>
+        matchedRoutes.some((route) =>
+          route.routers?.includes(middleware.routers[0])
+        )
+    );
+
+    if (layerMatch.unmatchedMiddleware?.length || layerMatch.decodedPaths) {
+      this._layerMatches.set(matchResult, layerMatch);
     }
 
     return matchResult;
@@ -1304,8 +1523,13 @@ class RouterImplementation<
    * @returns Whether host matches
    */
   matchHost(input?: string): boolean {
-    const { host } = this;
+    return this._isHostMatch(this.host, input);
+  }
 
+  private _isHostMatch(
+    host: string | string[] | RegExp | undefined,
+    input?: string
+  ): boolean {
     if (!host) {
       return true;
     }
@@ -1323,6 +1547,11 @@ class RouterImplementation<
     }
 
     if (host instanceof RegExp) {
+      // (with the `g` or `y` flag a RegExp remembers where it last matched)
+      if (host.lastIndex !== 0) {
+        host.lastIndex = 0;
+      }
+
       return host.test(input);
     }
 

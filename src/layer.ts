@@ -55,6 +55,35 @@ export default class Layer<
   regexp!: RegExp;
 
   /**
+   * A RegExp middleware path with the `i` flag. Middleware is matched
+   * whatever the case of the request path (see the constructor), and by the
+   * RegExp as it was given too: `i` makes a negative lookahead or a negated
+   * class match less.
+   * @internal
+   */
+  private _insensitiveRegexp?: RegExp;
+
+  /**
+   * Middleware registered without a path (`router.use(fn)`): it runs for
+   * every route of the router it was registered on
+   * @internal
+   */
+  pathless = false;
+
+  /**
+   * The router this layer was registered on, then every router it was
+   * mounted in (`parent.use(child.routes())`)
+   * @internal
+   */
+  routers: symbol[] = [];
+
+  /**
+   * The `host` option of every router this layer was mounted from
+   * @internal
+   */
+  hosts: Array<string | string[] | RegExp> = [];
+
+  /**
    * Initialize a new routing Layer with given `method`, `path`, and `middleware`.
    *
    * @param path - Path string or regular expression
@@ -71,10 +100,14 @@ export default class Layer<
       | Array<RouterMiddleware<StateT, ContextT, BodyT>>,
     options: LayerOptions = {}
   ) {
-    this.opts = options;
-    this.name = this.opts.name || undefined;
-
     this.methods = this._normalizeHttpMethods(methods);
+
+    // Middleware is matched whatever the case of the request path: a router
+    // that is case sensitive can hold routes that are not (a nested router,
+    // a RegExp route), and those must not get past its middleware.
+    this.opts =
+      this.methods.length === 0 ? { ...options, sensitive: false } : options;
+    this.name = this.opts.name || undefined;
 
     this.stack = this._normalizeAndValidateMiddleware(
       middleware,
@@ -145,6 +178,17 @@ export default class Layer<
         this.path instanceof RegExp
           ? this.path
           : new RegExp(this.path as string);
+
+      if (
+        this.path instanceof RegExp &&
+        this.methods.length === 0 &&
+        !this.path.ignoreCase
+      ) {
+        this._insensitiveRegexp = new RegExp(
+          this.path.source,
+          `${this.path.flags}i`
+        );
+      }
     } else if (this.path || this.path === '') {
       this._configurePathToRegexp();
     }
@@ -169,7 +213,25 @@ export default class Layer<
    * @private
    */
   match(path: string): boolean {
-    return this.regexp.test(path);
+    return (
+      this._test(this.regexp, path) ||
+      (this._insensitiveRegexp !== undefined &&
+        this._test(this._insensitiveRegexp, path))
+    );
+  }
+
+  /**
+   * A path is matched from its start on every request: a RegExp path with
+   * the `g` or `y` flag remembers where the last request matched, and
+   * missed the next one.
+   * @private
+   */
+  private _test(regexp: RegExp, path: string): boolean {
+    if (regexp.lastIndex !== 0) {
+      regexp.lastIndex = 0;
+    }
+
+    return regexp.test(path);
   }
 
   /**
@@ -178,13 +240,15 @@ export default class Layer<
    * @param _path - Request path (not used, kept for API compatibility)
    * @param captures - Captured values from regexp
    * @param existingParams - Existing params to merge with
+   * @param isDecoded - Whether the captures are percent-decoded already
    * @returns Parameter map
    * @private
    */
   params(
     _path: string,
     captures: string[],
-    existingParameters: Record<string, string> = {}
+    existingParameters: Record<string, string> = {},
+    isDecoded = false
   ): Record<string, string> {
     const parameterValues = { ...existingParameters };
 
@@ -200,7 +264,9 @@ export default class Layer<
           continue;
         }
 
-        parameterValues[parameterName] = safeDecodeURIComponent(capturedValue);
+        parameterValues[parameterName] = isDecoded
+          ? capturedValue
+          : safeDecodeURIComponent(capturedValue);
       }
     }
 
@@ -219,7 +285,16 @@ export default class Layer<
       return [];
     }
 
-    const match = path.match(this.regexp);
+    const regexp =
+      this._insensitiveRegexp && !this._test(this.regexp, path)
+        ? this._insensitiveRegexp
+        : this.regexp;
+
+    if (regexp.lastIndex !== 0) {
+      regexp.lastIndex = 0;
+    }
+
+    const match = regexp.exec(path);
     return match ? match.slice(1) : [];
   }
 
@@ -260,7 +335,15 @@ export default class Layer<
       cleanPath
     );
 
-    const generatedUrl = pathCompiler(parameterReplacements);
+    // (`//host` is another host for a browser: an empty first parameter must
+    // not turn a path into one, `/:a/:b` + `{ a: '', b: 'evil.example' }`)
+    let generatedUrl = pathCompiler(parameterReplacements);
+    if (
+      !cleanPath.startsWith('//') &&
+      Object.values(parameterReplacements).includes('')
+    ) {
+      generatedUrl = generatedUrl.replace(/^\/{2,}/, '/');
+    }
 
     if (options && options.query) {
       return this._addQueryString(generatedUrl, options.query);
@@ -423,9 +506,13 @@ export default class Layer<
       parameterHandler
     );
 
-    const parameterNamesList = routeParameterNames.map(
-      (parameterDefinition) => parameterDefinition.name
-    );
+    // (not the wildcard that pathless middleware ends with)
+    const parameterNamesList = routeParameterNames
+      .filter(
+        ({ name, type }) =>
+          type !== 'wildcard' || name !== this.opts.ignoreWildcardParameter
+      )
+      .map((parameterDefinition) => parameterDefinition.name);
 
     const parameterPosition = parameterNamesList.indexOf(parameterName);
 
@@ -559,11 +646,20 @@ export default class Layer<
   private _applyPrefix(prefixPath: string): string {
     const isRootPath = this.path === '/';
     const isStrictMode = this.opts.strict === true;
-    const isPrefixHasParameters = prefixPath.includes(':');
     const isPathIsRawRegex =
       this.opts.pathAsRegExp === true && typeof this.path === 'string';
 
-    if (isPrefixHasParameters && isPathIsRawRegex) {
+    // Pathless middleware (`router.use(fn)`) is stored as a raw regular
+    // expression, and a prefix is path-to-regexp syntax. The two are joined
+    // as text only when the prefix is plain text, which a regular expression
+    // matches too. With a parameter, an optional group (`/api{/v1}`), a wildcard
+    // (`/api/*tenant`) or a character such as `$` it does not: it would
+    // match no request, and the middleware would be skipped while the routes
+    // under the same prefix still match. The middleware is converted to
+    // path-to-regexp syntax then.
+    const isPrefixPathSyntax = /[!$()*+:?[\\\]^{}]/.test(prefixPath);
+
+    if (isPrefixPathSyntax && isPathIsRawRegex) {
       const currentPath = this.path as string;
       const middlewareBoundary = [
         String.raw`(?:\/|$)`,
@@ -612,12 +708,27 @@ export default class Layer<
           : new RegExp(anchoredPattern, this.opts.sensitive ? '' : 'i');
     } else {
       const options = normalizeLayerOptionsToPathToRegexp(this.opts);
-      const { regexp, keys } = compilePathToRegexp(
-        this.path as string,
-        options
-      );
-      this.regexp = regexp;
-      this.paramNames = keys;
+      const path = this.path as string;
+      let compiled;
+
+      try {
+        compiled = compilePathToRegexp(path, options);
+      } catch (error) {
+        // path-to-regexp limits how many optional parts a path has, and the
+        // wildcard that pathless middleware ends with is one more than its
+        // prefix has: without it the middleware matches the same paths.
+        if (!this.opts.ignoreWildcardParameter || !path.endsWith('{/*rest}')) {
+          throw error;
+        }
+
+        compiled = compilePathToRegexp(
+          path.slice(0, -'{/*rest}'.length),
+          options
+        );
+      }
+
+      this.regexp = compiled.regexp;
+      this.paramNames = compiled.keys;
     }
   }
 }

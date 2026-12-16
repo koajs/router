@@ -39,6 +39,30 @@ jobs:
       - name: Run test coverage
         run: npm run test:coverage
 
+  # Node.js 18 and 20, with the npm they come with: install, build and test
+  # (the lint and format tools need a newer Node.js)
+  older-node:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node_version:
+          - '18'
+          - '20'
+    name: Node ${{ matrix.node_version }} on ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node_version }}
+          package-manager-cache: false
+      - name: Install dependencies
+        run: npm ci
+      - name: Run typecheck
+        run: npm run ts:check
+      - name: Build and run tests
+        run: npm test
+
   benchmarks:
     runs-on: ubuntu-latest
     env:

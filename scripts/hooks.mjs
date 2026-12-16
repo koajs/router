@@ -1,6 +1,7 @@
+// (plain JavaScript: `npm install` runs this on every supported Node.js)
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import path from 'node:path';
 
 const legacyHooksPath = '.husky/_';
 const hookContents = `#!/bin/sh
@@ -51,8 +52,8 @@ function readHooksPath() {
   return git(['config', '--get', 'core.hooksPath'], 1);
 }
 
-function writeHook(hooksDir: string) {
-  const hookPath = join(hooksDir, 'pre-commit');
+function writeHook(hooksDir) {
+  const hookPath = path.join(hooksDir, 'pre-commit');
   if (existsSync(hookPath)) return;
   mkdirSync(hooksDir, { recursive: true });
   try {
@@ -66,13 +67,15 @@ function writeHook(hooksDir: string) {
   }
 }
 
-function git(args: string[]): string;
-function git(args: string[], allowedExitCode: 1): string | undefined;
-function git(args: string[], allowedExitCode?: 1) {
+/**
+ * @param {string[]} args
+ * @param {1} [allowedExitCode] an exit code that gives `undefined`
+ */
+function git(args, allowedExitCode) {
   const result = spawnSync('git', args, { encoding: 'utf8' });
   if (result.error) throw result.error;
   if (result.status === 0) return result.stdout.replace(/\r?\n$/, '');
-  if (result.status === allowedExitCode) return undefined;
+  if (result.status === allowedExitCode) return;
   throw new Error(result.stderr.trim() || `git ${args.join(' ')} failed`);
 }
 
