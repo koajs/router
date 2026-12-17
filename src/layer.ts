@@ -56,6 +56,7 @@ export default class Layer<
 
   /** @internal */
   private _insensitiveRegexp?: RegExp;
+  private _internalWildcard?: Key;
 
   /** @internal */
   pathless = false;
@@ -183,6 +184,13 @@ export default class Layer<
     const { regexp, keys } = compilePathToRegexp(this.path as string, options);
     this.regexp = regexp;
     this.paramNames = keys;
+
+    const wildcard = this.opts.ignoreWildcardParameter;
+    if (wildcard === undefined) return;
+
+    const last = [...new Set(keys)].at(-1);
+    const isInternal = last?.type === 'wildcard' && last.name === wildcard;
+    this._internalWildcard = isInternal ? last : undefined;
   }
 
   /**
@@ -229,17 +237,10 @@ export default class Layer<
 
     for (const [captureIndex, capturedValue] of captures.entries()) {
       const parameterDefinition = this.paramNames[captureIndex];
+      if (parameterDefinition === this._internalWildcard) continue;
 
       if (parameterDefinition && capturedValue && capturedValue.length > 0) {
-        const parameterName = parameterDefinition.name;
-        if (
-          this.opts.ignoreWildcardParameter === parameterName &&
-          parameterDefinition.type === 'wildcard'
-        ) {
-          continue;
-        }
-
-        parameterValues[parameterName] = isDecoded
+        parameterValues[parameterDefinition.name] = isDecoded
           ? capturedValue
           : safeDecodeURIComponent(capturedValue);
       }
@@ -286,13 +287,9 @@ export default class Layer<
       const value = values.get(key) ?? captures[index];
       values.set(key, value);
     });
-    const keys = [...new Set(this.paramNames)];
-    const last = keys.at(-1);
-    const hasInternalWildcard =
-      last?.type === 'wildcard' &&
-      last.name === this.opts.ignoreWildcardParameter;
-    const prefixCount = hasInternalWildcard ? keys.length - 1 : keys.length;
-    const prefix = [...values.values()].slice(0, prefixCount);
+    const keys = new Set(this.paramNames);
+    if (this._internalWildcard) keys.delete(this._internalWildcard);
+    const prefix = [...values.values()].slice(0, keys.size);
     return prefix;
   }
 
@@ -503,10 +500,7 @@ export default class Layer<
     );
 
     const parameterNamesList = routeParameterNames
-      .filter(
-        ({ name, type }) =>
-          type !== 'wildcard' || name !== this.opts.ignoreWildcardParameter
-      )
+      .filter((key) => key !== this._internalWildcard)
       .map((parameterDefinition) => parameterDefinition.name);
 
     const parameterPosition = parameterNamesList.indexOf(parameterName);
@@ -682,13 +676,7 @@ export default class Layer<
     const prefixHasParameters = prefixPath && prefixPath.includes(':');
 
     if (prefixHasParameters && isTreatAsRegExp) {
-      const options = normalizeLayerOptionsToPathToRegexp(this.opts);
-      const { regexp, keys } = compilePathToRegexp(
-        this.path as string,
-        options
-      );
-      this.regexp = regexp;
-      this.paramNames = keys;
+      this._configurePathToRegexp();
       this.opts.pathAsRegExp = false;
     } else if (isTreatAsRegExp) {
       const pathString = this.path as string;
@@ -700,25 +688,21 @@ export default class Layer<
           ? this.path
           : new RegExp(anchoredPattern, this.opts.sensitive ? '' : 'i');
     } else {
-      const options = normalizeLayerOptionsToPathToRegexp(this.opts);
-      const path = this.path as string;
-      let compiled;
-
       try {
-        compiled = compilePathToRegexp(path, options);
+        this._configurePathToRegexp();
       } catch (error) {
+        const path = this.path as string;
         if (!this.opts.ignoreWildcardParameter || !path.endsWith('{/*rest}')) {
           throw error;
         }
 
-        compiled = compilePathToRegexp(
-          path.slice(0, -'{/*rest}'.length),
-          options
-        );
+        const options = normalizeLayerOptionsToPathToRegexp(this.opts);
+        const prefix = path.slice(0, -'{/*rest}'.length);
+        const { regexp, keys } = compilePathToRegexp(prefix, options);
+        this.regexp = regexp;
+        this.paramNames = keys;
+        this._internalWildcard = undefined;
       }
-
-      this.regexp = compiled.regexp;
-      this.paramNames = compiled.keys;
     }
   }
 }

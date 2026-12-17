@@ -3834,6 +3834,9 @@ describe('Router#prefix', () => {
     const unversioned = {};
     const versioned = { version: 'v1' };
     const versions = { '/api': unversioned, '/api/v1': versioned };
+    const rest = { rest: 'a/b' };
+    const wildcard = { '/api/a/b': rest };
+    const missingRest = ['/api'];
     const prefixes: Array<{
       prefix: string;
       inside: Record<string, Record<string, string>>;
@@ -3861,6 +3864,11 @@ describe('Router#prefix', () => {
           '/api/a/b': { tenant: 'a/b' }
         },
         outside: ['/api', '/apiacme']
+      },
+      {
+        prefix: '/api/*rest',
+        inside: wildcard,
+        outside: missingRest
       },
       {
         prefix: '/$api',
@@ -6233,6 +6241,27 @@ describe('guards are not skipped', () => {
 
     await agent.get('/open').set('Connection', 'close').expect(200, 'open');
     await agent.get('/ADMIN/x').set('Connection', 'close').expect(401);
+  });
+
+  it('validates *rest before middleware', async ({ mock }) => {
+    const router = new Router({ prefix: '/api/*rest' });
+    const rest = createParameterValidationMiddleware('rest', /^a\/b$/);
+    const validate = mock.fn(rest);
+    const calls = { count: 0 };
+    router.param('rest', validate);
+    router.use(guard(calls));
+    router.get('/items/:item', (ctx) => {
+      ctx.body = ctx.params;
+    });
+    const agent = client(router);
+
+    await agent.get('/api/wrong/items/7').expect(400);
+    assert.strictEqual(calls.count, 0);
+    await agent
+      .get('/api/a/b/items/7')
+      .set('Authorization', 'yes')
+      .expect(200, { rest: 'a/b', item: '7' });
+    assert.strictEqual(validate.mock.callCount(), 2);
   });
 
   it('router.param() does not run for the wildcard of pathless middleware', async () => {
