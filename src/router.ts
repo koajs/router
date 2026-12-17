@@ -792,29 +792,18 @@ class RouterImplementation<
       );
     };
 
-    const forcedMiddleware = layerMatch.unmatchedMiddleware?.filter(
-      (middleware) => hasRoute(middleware)
-    );
-    if (forcedMiddleware && forcedMiddleware.length > 0) {
-      layersToExecute = [...layersToExecute];
-      for (const middleware of forcedMiddleware) {
-        const stackIndex = this.stack.indexOf(middleware);
-        const nextIndex = layersToExecute.findIndex(
-          (layer) => this.stack.indexOf(layer) > stackIndex
-        );
-        layersToExecute.splice(
-          nextIndex === -1 ? layersToExecute.length : nextIndex,
-          0,
-          middleware
-        );
-      }
+    const missing = layerMatch.unmatchedMiddleware?.filter(hasRoute);
+    let forcedMiddleware: Set<Layer<StateT, ContextT>> | undefined;
+    if (missing?.length) {
+      forcedMiddleware = new Set(missing);
+      layersToExecute = this._mergeMiddleware(layersToExecute, missing);
     }
 
     const middlewareChain: RouterMiddleware<StateT, ContextT>[] = [];
 
     for (const layer of layersToExecute) {
       const metadataLayer = chosenLayer ?? layer;
-      const isForced = forcedMiddleware?.includes(layer) === true;
+      const isForced = forcedMiddleware?.has(layer);
       const decodedPath = layerMatch.decodedPaths?.get(layer);
       const matchedPath = decodedPath?.path ?? requestPath;
       middlewareChain.push(
@@ -854,6 +843,49 @@ class RouterImplementation<
     }
 
     return middlewareChain;
+  }
+
+  private _mergeMiddleware(layers: typeof this.stack, missing: typeof layers) {
+    // A subclass can reorder matches, so merge in the order match() returned.
+    const counts = this._countPrecedingMiddleware(layers, missing);
+    const merged: typeof layers = [];
+    const total = layers.length + missing.length;
+    let matched = 0;
+    let inserted = 0;
+    for (let index = 0; index < total; index++) {
+      const layer = layers[matched];
+      const before = counts.get(layer) ?? missing.length;
+      const needsMiddleware = inserted < before;
+      if (needsMiddleware) {
+        merged[index] = missing[inserted];
+        inserted++;
+      } else {
+        merged[index] = layer;
+        matched++;
+      }
+    }
+    return merged;
+  }
+
+  private _countPrecedingMiddleware(
+    layers: typeof this.stack,
+    missing: typeof layers
+  ) {
+    const counts = new Map(layers.map((layer) => [layer, 0]));
+    let count = 0;
+    let next = 0;
+    for (const layer of this.stack) {
+      const isMissing = layer === missing[count];
+      if (isMissing) count++;
+      const needsMiddleware = count > 0 && counts.has(layer);
+      if (needsMiddleware) counts.set(layer, count);
+      const isNextMatch = layer === layers[next];
+      if (!isNextMatch) continue;
+      next++;
+      const complete = count === missing.length || next === layers.length;
+      if (complete) break;
+    }
+    return counts;
   }
 
   /** @private */

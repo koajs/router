@@ -5401,7 +5401,7 @@ describe('guards are not skipped', () => {
       assert.strictEqual(calls.count, 0);
     });
 
-    it("registered as router.use('', fn) or after the route", async () => {
+    it('runs pathless and matched middleware once in registration order', async () => {
       const seen: string[] = [];
       const record =
         (name: string): RouterMiddleware =>
@@ -5411,7 +5411,11 @@ describe('guards are not skipped', () => {
         };
       const router = new Router({ prefix: '/api' });
       router.use('', record('empty path'));
-      router.get(/^\/re$/, (ctx, next) => {
+      router.use('/other', record('unrelated path'));
+      router.use(/^\/re$/, record('matched'));
+      router.use(record('first guard'), record('second guard'));
+      router.post(/^\/re$/, record('wrong method'));
+      router.get(/^\/re$/, record('route'), (ctx, next) => {
         ctx.body = 'secret';
         return next();
       });
@@ -5421,7 +5425,14 @@ describe('guards are not skipped', () => {
         .get('/re')
         .set('Connection', 'close')
         .expect(200, 'secret');
-      assert.deepStrictEqual(seen, ['empty path', 'after the route']);
+      assert.deepStrictEqual(seen, [
+        'empty path',
+        'matched',
+        'first guard',
+        'second guard',
+        'route',
+        'after the route'
+      ]);
     });
 
     it('three levels deep, and with exclusive by specificity', async () => {
@@ -5535,6 +5546,34 @@ describe('guards are not skipped', () => {
         .set('Connection', 'close')
         .expect(200, 'secret');
       assert.deepStrictEqual(seen, ['added', 'guard']);
+    });
+
+    it('runs the guard before a route a subclass moves to the front', async () => {
+      class PrioritizingRouter extends Router {
+        override match(path: string, method: string, host?: string) {
+          const result = super.match(path, method, host);
+          result.pathAndMethod = result.pathAndMethod.toReversed();
+          return result;
+        }
+      }
+
+      const calls = { count: 0 };
+      const router = new PrioritizingRouter({ prefix: '/api' });
+      router.use(guard(calls));
+      router.get('.:format', (ctx) => {
+        ctx.body = 'dynamic';
+      });
+      router.get('.json', (ctx) => {
+        ctx.body = 'static';
+      });
+
+      const agent = client(router);
+      await agent.get('/api.json').expect(denied);
+      await agent
+        .get('/api.json')
+        .set('Authorization', 'yes')
+        .expect(200, 'static');
+      assert.strictEqual(calls.count, 2);
     });
 
     it('on a subclass whose register() returns nothing', async () => {
