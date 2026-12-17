@@ -55,8 +55,20 @@
     "tsup": "^8.5.1",
     "typescript": "^5.9.3"
   },
+  "packageManager": "npm@12.2.2",
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^26.0.0",
+      "onFail": "warn"
+    },
+    "packageManager": {
+      "name": "npm",
+      "version": ">=12"
+    }
+  },
   "engines": {
-    "node": ">= 18"
+    "node": ">= 22"
   },
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
@@ -113,8 +125,8 @@
     "build": "tsup",
     "prepublishOnly": "npm run build",
     "release": "np --test-script test:all",
-    "validate": "node scripts/validate.mjs",
+    "validate": "npm run lint:ci && npm run ts:check && npm run ts:check:test && npm run test:all",
     "prepare": "npm run setup",
-    "setup": "node scripts/hooks.mjs"
+    "setup": "node scripts/hooks.mts"
   }
 }

@@ -428,7 +428,6 @@ describe('Layer', () => {
       ];
 
       for (const [prefix, inside, outside] of cases) {
-        // (how `router.use(fn)` is stored)
         const layer = new Layer(String.raw`(?:\/|$)`, [], [() => {}], {
           end: false,
           pathAsRegExp: true
@@ -436,7 +435,6 @@ describe('Layer', () => {
 
         layer.setPrefix(prefix);
 
-        // (a plain prefix is joined as it was, as a regular expression)
         const isConverted = prefix !== '/api';
         assert.strictEqual(
           layer.path,

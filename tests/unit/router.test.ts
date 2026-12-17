@@ -3776,14 +3776,9 @@ describe('Router#prefix', () => {
     assert.strictEqual(res.body.middlewareRan, true);
   });
 
-  // Pathless middleware (`router.use(fn)`) is the usual place for a guard. It
-  // was joined to the prefix as a regular expression unless the prefix had a
-  // `:`, so under an optional group, a wildcard or a `$` it matched no request
-  // and the routes behind it were served without it.
   describe('pathless middleware runs for every route under the prefix, whatever its syntax', () => {
     type Guarded = Router & { guardCalls: () => number };
 
-    // a guard and two routes, put behind `prefix` through `mount`
     function guarded(
       prefix: string,
       mount: (router: Router, prefix: string) => Router,
@@ -3806,7 +3801,6 @@ describe('Router#prefix', () => {
       return Object.assign(mount(router, prefix), { guardCalls: () => calls });
     }
 
-    // every way a prefix reaches a router that already has its middleware
     const mounts: Record<string, (router: Router, prefix: string) => Router> = {
       'router.prefix()': (router, prefix) => router.prefix(prefix),
       'router.prefix() replacing another prefix': (router, prefix) =>
@@ -3825,9 +3819,7 @@ describe('Router#prefix', () => {
 
     const prefixes: Array<{
       prefix: string;
-      // request prefix -> the params it carries (`null`: not asserted)
       inside: Record<string, Record<string, string> | null>;
-      // request prefixes that are not under the prefix
       outside: string[];
     }> = [
       {
@@ -3837,9 +3829,6 @@ describe('Router#prefix', () => {
       },
       {
         prefix: '/api{/:version}',
-        // (without the optional segment, the middleware cannot tell the
-        //  first segment of the route from a version: only that it runs is
-        //  asserted)
         inside: { '/api': null, '/api/v1': { version: 'v1' } },
         outside: ['/apiv1', '/api/v1/v2']
       },
@@ -3861,7 +3850,6 @@ describe('Router#prefix', () => {
         inside: { '/$api': {} },
         outside: ['/api', '/$apix']
       },
-      // (the syntax that already worked)
       {
         prefix: '/api/v1',
         inside: { '/api/v1': {} },
@@ -3875,7 +3863,6 @@ describe('Router#prefix', () => {
     ];
 
     for (const { prefix, inside, outside } of prefixes) {
-      // (the constructor prefix is given before the middleware is added)
       const allMounts = {
         'new Router({ prefix })': (_router: Router, _prefix: string) => _router,
         ...mounts
@@ -3891,7 +3878,6 @@ describe('Router#prefix', () => {
           const client = request(new Koa().use(router.routes()).callback());
 
           for (const [at, params] of Object.entries(inside)) {
-            // nothing is served without the guard
             await client
               .get(`${at}/secret`)
               .set('Connection', 'close')
@@ -3901,7 +3887,6 @@ describe('Router#prefix', () => {
               .set('Connection', 'close')
               .expect(401);
 
-            // and the guard runs once, with the params of the prefix
             const before = router.guardCalls();
             const allowed = await client
               .get(`${at}/secret`)
@@ -3916,8 +3901,6 @@ describe('Router#prefix', () => {
               });
             }
 
-            // (a wildcard prefix ends where the route says, so with more
-            //  than one segment after it only the route's params are asserted)
             const posted = await client
               .post(`${at}/items/7`)
               .set('Connection', 'close')
@@ -5473,7 +5456,6 @@ describe('guards are not skipped', () => {
       child.get('/secret', (ctx) => {
         ctx.body = 'secret';
       });
-      // (its layers were made by another version: they have no such fields)
       for (const layer of child.stack as unknown as Array<
         Record<string, unknown>
       >) {
@@ -5722,7 +5704,6 @@ describe('guards are not skipped', () => {
         const agent = client(router);
 
         for (let index = 0; index < 3; index++) {
-          // (no route for POST: the path is tested and nothing runs)
           await agent.post('/admin/x').set('Connection', 'close').expect(404);
           await agent.get('/admin/x').set('Connection', 'close').expect(denied);
         }
@@ -5924,7 +5905,6 @@ describe('guards are not skipped', () => {
         assert.strictEqual(calls.count, 1, path);
       }
 
-      // (not decoded twice: the route gets `%61dmin`, which is not `admin`)
       calls.count = 0;
       await agent
         .get('/%2561dmin/x')
@@ -6085,8 +6065,6 @@ describe('guards are not skipped', () => {
       '/evil.example'
     );
     assert.strictEqual(Router.url('/users/:id', { id: 3 }), '/users/3');
-    // (a path that is written with two slashes keeps them, and so does a
-    // path whose first, optional part is left out: its route is there)
     assert.strictEqual(
       Router.url('//cdn.example.com/:file', { file: 'x' }),
       '//cdn.example.com/x'
