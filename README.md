@@ -48,7 +48,7 @@ npm install @koa/router
 
 **Requirements:**
 
-- Node.js >= 18 (tested on v18, v20, v22, v24, v26)
+- Node.js >= 22 (tested on v22, v24, v26)
 - Koa >= 2.0.0
 
 ## TypeScript Support
@@ -1331,7 +1331,7 @@ and put shared test helpers in `tests/utils/`. `npm run lint:ci` checks the layo
 
 ### Development Setup
 
-Any npm or pnpm that comes with Node.js 18 or later installs, builds and tests the project (`npm install`, `npm run build`, `npm test`). The lint and format tools (`npm run lint`, `npm run test:all`, `npm run format`) need Node.js 22.18 or later; on an older Node.js `npm run validate`, which the pre-commit hook runs, does the type checks and the tests only. CI uses Node.js 26 and npm 12.
+Use Node.js 26 and npm 12 or later for development. Install npm 12 with `npm install --global npm@12.2.2` if needed.
 
 ```bash
 # Clone repository

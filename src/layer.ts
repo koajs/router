@@ -54,33 +54,16 @@ export default class Layer<
   path: string | RegExp;
   regexp!: RegExp;
 
-  /**
-   * A RegExp middleware path with the `i` flag. Middleware is matched
-   * whatever the case of the request path (see the constructor), and by the
-   * RegExp as it was given too: `i` makes a negative lookahead or a negated
-   * class match less.
-   * @internal
-   */
+  /** @internal */
   private _insensitiveRegexp?: RegExp;
 
-  /**
-   * Middleware registered without a path (`router.use(fn)`): it runs for
-   * every route of the router it was registered on
-   * @internal
-   */
+  /** @internal */
   pathless = false;
 
-  /**
-   * The router this layer was registered on, then every router it was
-   * mounted in (`parent.use(child.routes())`)
-   * @internal
-   */
+  /** @internal */
   routers: symbol[] = [];
 
-  /**
-   * The `host` option of every router this layer was mounted from
-   * @internal
-   */
+  /** @internal */
   hosts: Array<string | string[] | RegExp> = [];
 
   /**
@@ -102,9 +85,6 @@ export default class Layer<
   ) {
     this.methods = this._normalizeHttpMethods(methods);
 
-    // Middleware is matched whatever the case of the request path: a router
-    // that is case sensitive can hold routes that are not (a nested router,
-    // a RegExp route), and those must not get past its middleware.
     this.opts =
       this.methods.length === 0 ? { ...options, sensitive: false } : options;
     this.name = this.opts.name || undefined;
@@ -220,12 +200,7 @@ export default class Layer<
     );
   }
 
-  /**
-   * A path is matched from its start on every request: a RegExp path with
-   * the `g` or `y` flag remembers where the last request matched, and
-   * missed the next one.
-   * @private
-   */
+  /** @private */
   private _test(regexp: RegExp, path: string): boolean {
     if (regexp.lastIndex !== 0) {
       regexp.lastIndex = 0;
@@ -240,7 +215,7 @@ export default class Layer<
    * @param _path - Request path (not used, kept for API compatibility)
    * @param captures - Captured values from regexp
    * @param existingParams - Existing params to merge with
-   * @param isDecoded - Whether the captures are percent-decoded already
+   * @param isDecoded - Captures are already decoded
    * @returns Parameter map
    * @private
    */
@@ -335,8 +310,6 @@ export default class Layer<
       cleanPath
     );
 
-    // (`//host` is another host for a browser: an empty first parameter must
-    // not turn a path into one, `/:a/:b` + `{ a: '', b: 'evil.example' }`)
     let generatedUrl = pathCompiler(parameterReplacements);
     if (
       !cleanPath.startsWith('//') &&
@@ -506,7 +479,6 @@ export default class Layer<
       parameterHandler
     );
 
-    // (not the wildcard that pathless middleware ends with)
     const parameterNamesList = routeParameterNames
       .filter(
         ({ name, type }) =>
@@ -649,14 +621,6 @@ export default class Layer<
     const isPathIsRawRegex =
       this.opts.pathAsRegExp === true && typeof this.path === 'string';
 
-    // Pathless middleware (`router.use(fn)`) is stored as a raw regular
-    // expression, and a prefix is path-to-regexp syntax. The two are joined
-    // as text only when the prefix is plain text, which a regular expression
-    // matches too. With a parameter, an optional group (`/api{/v1}`), a wildcard
-    // (`/api/*tenant`) or a character such as `$` it does not: it would
-    // match no request, and the middleware would be skipped while the routes
-    // under the same prefix still match. The middleware is converted to
-    // path-to-regexp syntax then.
     const isPrefixPathSyntax = /[!$()*+:?[\\\]^{}]/.test(prefixPath);
 
     if (isPrefixPathSyntax && isPathIsRawRegex) {
@@ -714,9 +678,6 @@ export default class Layer<
       try {
         compiled = compilePathToRegexp(path, options);
       } catch (error) {
-        // path-to-regexp limits how many optional parts a path has, and the
-        // wildcard that pathless middleware ends with is one more than its
-        // prefix has: without it the middleware matches the same paths.
         if (!this.opts.ignoreWildcardParameter || !path.endsWith('{/*rest}')) {
           throw error;
         }

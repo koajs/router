@@ -58,32 +58,13 @@ type RouterComposedMiddleware<
   router?: Router<StateT, ContextT>;
 };
 
-/**
- * A request path with percent-encoded characters decoded
- */
 type DecodedPath = {
   path: string;
-
-  /**
-   * Whether every escape that can be decoded is: what a parameter captures
-   * from the path is its value then, and is not to be decoded once more
-   */
   isDecoded: boolean;
 };
 
-/**
- * What `match()` found besides its result, for the dispatch of the request
- */
 type LayerMatch<StateT, ContextT> = {
-  /**
-   * Pathless middleware that did not match the path
-   */
   unmatchedMiddleware?: Layer<StateT, ContextT>[];
-
-  /**
-   * The form of the path that middleware matched, when it did not match the
-   * path as requested (see `_getDecodedPaths()`)
-   */
   decodedPaths?: Map<Layer<StateT, ContextT>, DecodedPath>;
 };
 
@@ -112,16 +93,10 @@ class RouterImplementation<
   private _events: RouterEventEmitter<StateT, ContextT> =
     new RouterEventEmitter();
 
-  /**
-   * What the layers of this router are marked with (`layer.routers`)
-   * @internal
-   */
+  /** @internal */
   private _id: symbol = Symbol('router');
 
-  /**
-   * What `match()` found besides the result it returned
-   * @internal
-   */
+  /** @internal */
   private _layerMatches = new WeakMap<
     MatchResult<StateT, ContextT>,
     LayerMatch<StateT, ContextT>
@@ -378,8 +353,6 @@ class RouterImplementation<
       this.opts.prefix
     );
 
-    // The same router can be mounted more than once: each mount gets router
-    // ids of its own, so that middleware of one mount stays with its routes.
     const mountedRouters = new Map<symbol, symbol>();
     const getMountedRouter = (router: symbol): symbol => {
       if (!mountedRouters.has(router)) {
@@ -411,7 +384,6 @@ class RouterImplementation<
         clonedLayer.opts.ignoreCaptures = false;
       }
 
-      // (a router of another copy of this package has layers without these)
       clonedLayer.routers = [
         ...(nestedLayer.routers ?? []).map((router) =>
           getMountedRouter(router)
@@ -419,7 +391,6 @@ class RouterImplementation<
         this._id
       ];
 
-      // The routes of a nested router keep its `host`
       clonedLayer.hosts = [...(nestedLayer.hosts ?? [])];
       if (nestedRouter.host) {
         clonedLayer.hosts.push(nestedRouter.host);
@@ -502,9 +473,6 @@ class RouterImplementation<
   ): void {
     const isPrefixHasParameters = this._hasPathParameters(this.opts.prefix);
 
-    // `router.use('/admin/', fn)` is for `/admin` and below, as without the
-    // slash: with it the path matched `/admin/`, not `/admin/users`.
-    // (not with a wildcard, whose value the slash can end)
     if (typeof explicitPath === 'string' && !explicitPath.includes('*')) {
       explicitPath = explicitPath.replace(/(?<=[^/\\])\/+$/, '');
     }
@@ -544,7 +512,6 @@ class RouterImplementation<
       pathAsRegExp: isUsePathToRegexp
     });
 
-    // (a subclass can return something else from `register()`)
     if (middlewareLayer instanceof Layer) {
       middlewareLayer.pathless = !effectiveExplicitPath;
     }
@@ -769,7 +736,6 @@ class RouterImplementation<
     matchedLayers: Layer<StateT, ContextT>[]
   ): void {
     const context_ = context as RouterContext<StateT, ContextT>;
-    // (`findLast`, not `toReversed().find`: Node.js 18 has no `toReversed`)
     const routeLayer = matchedLayers.findLast(
       (layer) => layer.methods.length > 0
     );
@@ -826,15 +792,10 @@ class RouterImplementation<
       );
     };
 
-    // `router.use(fn)` runs for every route of its router and of the routers
-    // nested in it, whatever their paths: a RegExp route (which takes no
-    // prefix), a path without a leading slash (`/api` + `.json`), a nested
-    // router with other options, a router mounted at `/`.
     const forcedMiddleware = layerMatch.unmatchedMiddleware?.filter(
       (middleware) => hasRoute(middleware)
     );
     if (forcedMiddleware && forcedMiddleware.length > 0) {
-      // (each one where it is in the stack, among the layers that matched)
       layersToExecute = [...layersToExecute];
       for (const middleware of forcedMiddleware) {
         const stackIndex = this.stack.indexOf(middleware);
@@ -883,8 +844,6 @@ class RouterImplementation<
 
           return next();
         },
-        // (middleware that did not match the path has no parameters of its
-        // own for `router.param()` handlers)
         ...((isForced
           ? layer.stack.filter(
               (middleware) =>
@@ -897,18 +856,9 @@ class RouterImplementation<
     return middlewareChain;
   }
 
-  /**
-   * The forms of a request path that middleware is matched against besides
-   * the path itself. Route parameters are percent-decoded for the handlers,
-   * so middleware must not be passed by encoding a character: `/%61dmin`
-   * reaches `/:section` as `admin`, and is matched by
-   * `router.use('/admin', fn)`.
-   * @private
-   */
+  /** @private */
   private _getDecodedPaths(path: string): DecodedPath[] {
     return [
-      // unreserved characters only, for a middleware path that has an escape
-      // itself (`/my%20files`)
       {
         path: path.replaceAll(
           /%(?:2[de]|3\d|[46][1-9a-f]|[57][\da]|5f|7e)/gi,
@@ -916,8 +866,6 @@ class RouterImplementation<
         ),
         isDecoded: false
       },
-      // all but the slash and the percent sign: the segments of the path
-      // stay as a route reads them (`a%2Fb` is one segment)
       {
         path: path.replaceAll(
           /(?:%(?!2f|25)[\da-f]{2})+/gi,
@@ -1429,8 +1377,7 @@ class RouterImplementation<
    *
    * @param path - Request path
    * @param method - HTTP method
-   * @param host - Request host, for the routes of nested routers that have
-   *   a `host` (they match any host when it is not given)
+   * @param host - Request host
    * @returns Match result with matched layers
    * @private
    */
@@ -1457,8 +1404,6 @@ class RouterImplementation<
 
       const isMiddleware = layer.methods.length === 0;
 
-      // (the routes of a nested router are for its `host`; its middleware
-      // runs for the routes it matches on any host, as before)
       if (
         !isMiddleware &&
         layer.hosts?.length > 0 &&
@@ -1499,7 +1444,6 @@ class RouterImplementation<
       }
     }
 
-    // (only the middleware that has a matched route of its router is kept)
     const matchedRoutes = matchResult.pathAndMethod.filter(
       (layer) => layer.methods.length > 0
     );
@@ -1547,7 +1491,6 @@ class RouterImplementation<
     }
 
     if (host instanceof RegExp) {
-      // (with the `g` or `y` flag a RegExp remembers where it last matched)
       if (host.lastIndex !== 0) {
         host.lastIndex = 0;
       }
