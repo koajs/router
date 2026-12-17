@@ -255,22 +255,45 @@ export default class Layer<
    * @returns Array of captured values
    * @private
    */
-  captures(path: string): string[] {
+  captures(path: string, route?: Layer<StateT, ContextT, BodyT>): string[] {
     if (this.opts.ignoreCaptures) {
       return [];
     }
 
+    const source = route ?? this;
     const regexp =
-      this._insensitiveRegexp && !this._test(this.regexp, path)
-        ? this._insensitiveRegexp
-        : this.regexp;
+      source._insensitiveRegexp && !source._test(source.regexp, path)
+        ? source._insensitiveRegexp
+        : source.regexp;
 
     if (regexp.lastIndex !== 0) {
       regexp.lastIndex = 0;
     }
 
     const match = regexp.exec(path);
-    return match ? match.slice(1) : [];
+    if (!match) return [];
+
+    const captures = match.slice(1);
+    if (!route) return captures;
+
+    const prefix = this._prefixCaptures(captures, route.paramNames);
+    return prefix;
+  }
+
+  private _prefixCaptures(captures: string[], routeKeys: Key[]) {
+    const values = new Map<Key, string>();
+    routeKeys.forEach((key, index) => {
+      const value = values.get(key) ?? captures[index];
+      values.set(key, value);
+    });
+    const keys = [...new Set(this.paramNames)];
+    const last = keys.at(-1);
+    const hasInternalWildcard =
+      last?.type === 'wildcard' &&
+      last.name === this.opts.ignoreWildcardParameter;
+    const prefixCount = hasInternalWildcard ? keys.length - 1 : keys.length;
+    const prefix = [...values.values()].slice(0, prefixCount);
+    return prefix;
   }
 
   /**
@@ -516,6 +539,12 @@ export default class Layer<
       },
       next: Parameters<RouterMiddleware<StateT, ContextT, BodyT>>[1]
     ) => {
+      const hasParameter = Object.hasOwn(context.params, parameterName);
+      if (!hasParameter) {
+        const downstream = next();
+        return downstream;
+      }
+
       if (!context._matchedParams) {
         context._matchedParams = new WeakMap();
       }

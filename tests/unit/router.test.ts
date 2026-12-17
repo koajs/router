@@ -12,6 +12,7 @@ import methods from 'methods';
 import request from 'supertest';
 
 import Router, {
+  createParameterValidationMiddleware,
   RouterMiddleware,
   RouterParameterMiddleware,
   RouterEvents
@@ -2407,6 +2408,19 @@ describe('Router#url()', () => {
 });
 
 describe('Router#param()', () => {
+  it('skips the handler when an optional route parameter is absent', async () => {
+    const router = new Router();
+    router.param('id', () => {
+      assert.fail('Expected no id handler for the collection');
+    });
+    router.get('/users{/:id}', (ctx) => {
+      ctx.body = 'all users';
+    });
+
+    const app = new Koa().use(router.routes());
+    await request(app.callback()).get('/users').expect(200, 'all users');
+  });
+
   it('runs parameter middleware', async () => {
     const app = new Koa();
     const router = new Router();
@@ -3817,9 +3831,12 @@ describe('Router#prefix', () => {
         new Router().use(prefix, new Router().use(router.routes()).routes())
     };
 
+    const unversioned = {};
+    const versioned = { version: 'v1' };
+    const versions = { '/api': unversioned, '/api/v1': versioned };
     const prefixes: Array<{
       prefix: string;
-      inside: Record<string, Record<string, string> | null>;
+      inside: Record<string, Record<string, string>>;
       outside: string[];
     }> = [
       {
@@ -3829,7 +3846,7 @@ describe('Router#prefix', () => {
       },
       {
         prefix: '/api{/:version}',
-        inside: { '/api': null, '/api/v1': { version: 'v1' } },
+        inside: versions,
         outside: ['/apiv1', '/api/v1/v2']
       },
       {
@@ -3894,24 +3911,18 @@ describe('Router#prefix', () => {
               .set('authorization', 'allowed')
               .expect(200);
             assert.strictEqual(router.guardCalls(), before + 1);
-            if (params) {
-              assert.deepStrictEqual(allowed.body, {
-                guard: params,
-                route: params
-              });
-            }
+            assert.deepStrictEqual(allowed.body, {
+              guard: params,
+              route: params
+            });
 
             const posted = await client
               .post(`${at}/items/7`)
               .set('Connection', 'close')
               .set('authorization', 'allowed')
               .expect(200);
-            if (params) {
-              assert.deepStrictEqual(posted.body.route, {
-                ...params,
-                item: '7'
-              });
-            }
+            const route = { ...params, item: '7' };
+            assert.deepStrictEqual(posted.body, { guard: params, route });
           }
 
           for (const at of outside) {
@@ -5381,6 +5392,31 @@ describe('guards are not skipped', () => {
       assert.deepStrictEqual(seen, ['acme', 'guard']);
     });
 
+    it('keeps prefix parameters when the route ignores its captures', async () => {
+      const router = new Router({
+        prefix: '/api/:version',
+        ignoreCaptures: true
+      });
+      router.param('version', async (value, ctx, next) => {
+        ctx.state.validated = value;
+        await next();
+      });
+      router.use(async (ctx, next) => {
+        ctx.state.prefix = ctx.params;
+        await next();
+      });
+      router.get('/items/:item', (ctx) => {
+        const { prefix, validated } = ctx.state;
+        const { captures } = ctx;
+        ctx.body = { prefix, validated, captures };
+      });
+
+      const { body } = await client(router).get('/api/v1/items/7').expect(200);
+      assert.deepStrictEqual(body.prefix, { version: 'v1' });
+      assert.strictEqual(body.validated, 'v1');
+      assert.deepStrictEqual(body.captures, []);
+    });
+
     it('for the route that exclusive chose only', async () => {
       const calls = { count: 0 };
       const nested = new Router({ prefix: '/a' });
@@ -6030,6 +6066,50 @@ describe('guards are not skipped', () => {
           .set('Host', 'admin.example.com')
           .expect(200, 'panel');
       }
+    });
+  });
+
+  describe('optional prefix parameters', () => {
+    function itemsRouter(prefix?: string) {
+      const router = new Router({ prefix });
+      router.use(async (ctx, next) => {
+        ctx.state.prefix = ctx.params;
+        await next();
+      });
+      router.get('/items/:item', (ctx) => {
+        const { prefix } = ctx.state;
+        const { item } = ctx.params;
+        ctx.body = { prefix, item };
+      });
+      return router;
+    }
+
+    const omitted = {};
+    const unversioned = { prefix: omitted, item: '7' };
+
+    it('validates the version only when present', async ({ mock }) => {
+      const router = itemsRouter('/api{/:version}');
+      const version = createParameterValidationMiddleware('version', /^v\d+$/);
+      const validate = mock.fn(version);
+      router.param('version', validate);
+      const agent = client(router);
+
+      await agent.get('/api/items/7').expect(200, unversioned);
+      assert.strictEqual(validate.mock.callCount(), 0);
+      const prefix = { version: 'v1' };
+      await agent.get('/api/v1/items/7').expect(200, { prefix, item: '7' });
+      assert.strictEqual(validate.mock.callCount(), 1);
+      await agent.get('/api/wrong/items/7').expect(400);
+      assert.strictEqual(validate.mock.callCount(), 2);
+    });
+
+    it('separates an optional mount parameter from a route with the same name', async () => {
+      const child = itemsRouter();
+      const parent = new Router().use('/api{/:item}', child.routes());
+      const agent = client(parent);
+      const prefix = { item: 'v1' };
+      await agent.get('/api/items/7').expect(200, unversioned);
+      await agent.get('/api/v1/items/7').expect(200, { prefix, item: '7' });
     });
   });
 
