@@ -1444,15 +1444,18 @@ class RouterImplementation<
       }
     }
 
-    const matchedRoutes = matchResult.pathAndMethod.filter(
-      (layer) => layer.methods.length > 0
-    );
-    layerMatch.unmatchedMiddleware = layerMatch.unmatchedMiddleware?.filter(
-      (middleware) =>
-        matchedRoutes.some((route) =>
-          route.routers?.includes(middleware.routers[0])
-        )
-    );
+    const { unmatchedMiddleware } = layerMatch;
+    if (unmatchedMiddleware?.length) {
+      const matchedRoutes = matchResult.pathAndMethod.filter(
+        (layer) => layer.methods.length > 0
+      );
+      layerMatch.unmatchedMiddleware = unmatchedMiddleware.filter(
+        (middleware) =>
+          matchedRoutes.some((route) =>
+            route.routers?.includes(middleware.routers[0])
+          )
+      );
+    }
 
     if (layerMatch.unmatchedMiddleware?.length || layerMatch.decodedPaths) {
       this._layerMatches.set(matchResult, layerMatch);
