@@ -785,14 +785,15 @@ class RouterImplementation<
     }
 
     let routes: Layer<StateT, ContextT>[] | undefined;
-    const hasRoute = (middleware: Layer<StateT, ContextT>) => {
+    const routeFor = (middleware: Layer<StateT, ContextT>) => {
       routes ??= layersToExecute.filter((layer) => layer.methods.length > 0);
-      return routes.some((route) =>
-        route.routers?.includes(middleware.routers[0])
+      const route = routes.find((candidate) =>
+        candidate.routers?.includes(middleware.routers[0])
       );
+      return route;
     };
 
-    const missing = layerMatch.unmatchedMiddleware?.filter(hasRoute);
+    const missing = layerMatch.unmatchedMiddleware?.filter(routeFor);
     let forcedMiddleware: Set<Layer<StateT, ContextT>> | undefined;
     if (missing?.length) {
       forcedMiddleware = new Set(missing);
@@ -804,8 +805,6 @@ class RouterImplementation<
     for (const layer of layersToExecute) {
       const metadataLayer = chosenLayer ?? layer;
       const isForced = forcedMiddleware?.has(layer);
-      const decodedPath = layerMatch.decodedPaths?.get(layer);
-      const matchedPath = decodedPath?.path ?? requestPath;
       middlewareChain.push(
         (
           context: ParameterizedContext<
@@ -815,7 +814,18 @@ class RouterImplementation<
           next: () => Promise<unknown>
         ) => {
           const routerContext = context as RouterContext<StateT, ContextT>;
-          routerContext.captures = isForced ? [] : layer.captures(matchedPath);
+          const needsPrefix =
+            layer.pathless && !isForced && layer.paramNames.length > 0;
+          const route = needsPrefix ? routeFor(layer) : undefined;
+          const prefixRoute =
+            typeof route?.path === 'string' ? route : undefined;
+          const decodedPath = prefixRoute
+            ? undefined
+            : layerMatch.decodedPaths?.get(layer);
+          const matchedPath = decodedPath?.path ?? requestPath;
+          routerContext.captures = isForced
+            ? []
+            : layer.captures(matchedPath, prefixRoute);
           routerContext.request.params = layer.params(
             requestPath,
             routerContext.captures || [],
@@ -846,7 +856,6 @@ class RouterImplementation<
   }
 
   private _mergeMiddleware(layers: typeof this.stack, missing: typeof layers) {
-    // A subclass can reorder matches, so merge in the order match() returned.
     const counts = this._countPrecedingMiddleware(layers, missing);
     const merged: typeof layers = [];
     const total = layers.length + missing.length;
