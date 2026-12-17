@@ -5856,6 +5856,29 @@ describe('guards are not skipped', () => {
       }
     });
 
+    it('keeps decoded parameters when skipping an unrelated child router', async () => {
+      const childCalls = { count: 0 };
+      const child = new Router();
+      child.use(guard(childCalls));
+
+      const seen: Array<Record<string, string>> = [];
+      const parent = new Router();
+      parent.use('/other', child.routes());
+      parent.use('/admin/:id', (ctx, next) => {
+        seen.push({ ...ctx.params });
+        return next();
+      });
+      parent.get('/:section/:id', (ctx) => {
+        ctx.body = ctx.params;
+      });
+
+      await client(parent)
+        .get('/%61dmin/5')
+        .expect(200, { section: 'admin', id: '5' });
+      assert.deepStrictEqual(seen, [{ id: '5' }]);
+      assert.strictEqual(childCalls.count, 0);
+    });
+
     it('with a parameter, for an encoded slash in the parameter', async () => {
       const calls = { count: 0 };
       const router = new Router();
