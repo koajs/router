@@ -263,7 +263,7 @@ Create a new router instance.
 | `exclusive` | `boolean \| 'specificity'`     | `true`: only run the last-registered matching route. `'specificity'`: only run the route with the fewest path parameters (OpenAPI-compliant). Omit to run all matching routes. |
 | `host`      | `string \| string[] \| RegExp` | Match routes only for this hostname(s)                                                                                                                                         |
 | `methods`   | `string[]`                     | Custom HTTP methods to support                                                                                                                                                 |
-| `sensitive` | `boolean`                      | Enable case-sensitive routing                                                                                                                                                  |
+| `sensitive` | `boolean`                      | Enable case-sensitive routing (routes; middleware paths match any case)                                                                                                        |
 | `strict`    | `boolean`                      | Require trailing slashes                                                                                                                                                       |
 
 **Example:**
@@ -573,7 +573,13 @@ const nestedRouter = new Router();
 router.use('/nested', nestedRouter.routes());
 ```
 
-**Note:** Middleware path boundaries are correctly enforced. Middleware scoped to `/api` will only run for routes matching `/api/*`, not for unrelated routes.
+**Note:** Middleware path boundaries are correctly enforced. `router.use('/api', fn)` runs for routes matching `/api/*`, not for unrelated routes such as `/apix`.
+
+**Note:** Middleware is there to guard routes, so it is matched more widely than a route is:
+
+- `router.use(fn)` runs for every route of its router and of the routers nested in it, whatever the route's path: also a RegExp route (which takes no prefix) and a path without a leading slash. For such a route the middleware has no parameters of the prefix in `ctx.params`.
+- `router.use(path, fn)` matches whatever the case of the request path, also on a router with `sensitive: true`, and matches a percent-encoded form of its path (`/%61dmin`, `/admin%2Fusers`). A trailing slash on `path` is ignored: `router.use('/admin/', fn)` is `router.use('/admin', fn)`.
+- `router.use('/', fn)` runs for the root path of the router only.
 
 **Note:** When `router.use()` is used on a router with a parameterized prefix (e.g. `prefix: '/:id'`), `ctx.params` inside that middleware will contain **only** the parameters defined by the prefix and route path — no internal wildcard keys are exposed. See [Router Prefixes](#router-prefixes) for a full example.
 
@@ -836,6 +842,8 @@ const routerC = new Router({
 - `string[]` - Matches if the request host equals any string in the array
 - `RegExp` - Pattern match using regular expression
 - `undefined` - Matches all hosts (default)
+
+A nested router keeps its `host`: its routes match only for that host, also when the parent router has no `host` or another one (both must match then). Its middleware is not limited to the host.
 
 ### Regular Expressions
 

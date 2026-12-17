@@ -54,6 +54,18 @@ export default class Layer<
   path: string | RegExp;
   regexp!: RegExp;
 
+  /** @internal */
+  private _insensitiveRegexp?: RegExp;
+
+  /** @internal */
+  pathless = false;
+
+  /** @internal */
+  routers: symbol[] = [];
+
+  /** @internal */
+  hosts: Array<string | string[] | RegExp> = [];
+
   /**
    * Initialize a new routing Layer with given `method`, `path`, and `middleware`.
    *
@@ -71,10 +83,11 @@ export default class Layer<
       | Array<RouterMiddleware<StateT, ContextT, BodyT>>,
     options: LayerOptions = {}
   ) {
-    this.opts = options;
-    this.name = this.opts.name || undefined;
-
     this.methods = this._normalizeHttpMethods(methods);
+
+    this.opts =
+      this.methods.length === 0 ? { ...options, sensitive: false } : options;
+    this.name = this.opts.name || undefined;
 
     this.stack = this._normalizeAndValidateMiddleware(
       middleware,
@@ -145,6 +158,17 @@ export default class Layer<
         this.path instanceof RegExp
           ? this.path
           : new RegExp(this.path as string);
+
+      if (
+        this.path instanceof RegExp &&
+        this.methods.length === 0 &&
+        !this.path.ignoreCase
+      ) {
+        this._insensitiveRegexp = new RegExp(
+          this.path.source,
+          `${this.path.flags}i`
+        );
+      }
     } else if (this.path || this.path === '') {
       this._configurePathToRegexp();
     }
@@ -169,7 +193,20 @@ export default class Layer<
    * @private
    */
   match(path: string): boolean {
-    return this.regexp.test(path);
+    return (
+      this._test(this.regexp, path) ||
+      (this._insensitiveRegexp !== undefined &&
+        this._test(this._insensitiveRegexp, path))
+    );
+  }
+
+  /** @private */
+  private _test(regexp: RegExp, path: string): boolean {
+    if (regexp.lastIndex !== 0) {
+      regexp.lastIndex = 0;
+    }
+
+    return regexp.test(path);
   }
 
   /**
@@ -178,13 +215,15 @@ export default class Layer<
    * @param _path - Request path (not used, kept for API compatibility)
    * @param captures - Captured values from regexp
    * @param existingParams - Existing params to merge with
+   * @param isDecoded - Captures are already decoded
    * @returns Parameter map
    * @private
    */
   params(
     _path: string,
     captures: string[],
-    existingParameters: Record<string, string> = {}
+    existingParameters: Record<string, string> = {},
+    isDecoded = false
   ): Record<string, string> {
     const parameterValues = { ...existingParameters };
 
@@ -200,7 +239,9 @@ export default class Layer<
           continue;
         }
 
-        parameterValues[parameterName] = safeDecodeURIComponent(capturedValue);
+        parameterValues[parameterName] = isDecoded
+          ? capturedValue
+          : safeDecodeURIComponent(capturedValue);
       }
     }
 
@@ -219,7 +260,16 @@ export default class Layer<
       return [];
     }
 
-    const match = path.match(this.regexp);
+    const regexp =
+      this._insensitiveRegexp && !this._test(this.regexp, path)
+        ? this._insensitiveRegexp
+        : this.regexp;
+
+    if (regexp.lastIndex !== 0) {
+      regexp.lastIndex = 0;
+    }
+
+    const match = regexp.exec(path);
     return match ? match.slice(1) : [];
   }
 
@@ -260,7 +310,13 @@ export default class Layer<
       cleanPath
     );
 
-    const generatedUrl = pathCompiler(parameterReplacements);
+    let generatedUrl = pathCompiler(parameterReplacements);
+    if (
+      !cleanPath.startsWith('//') &&
+      Object.values(parameterReplacements).includes('')
+    ) {
+      generatedUrl = generatedUrl.replace(/^\/{2,}/, '/');
+    }
 
     if (options && options.query) {
       return this._addQueryString(generatedUrl, options.query);
@@ -423,9 +479,12 @@ export default class Layer<
       parameterHandler
     );
 
-    const parameterNamesList = routeParameterNames.map(
-      (parameterDefinition) => parameterDefinition.name
-    );
+    const parameterNamesList = routeParameterNames
+      .filter(
+        ({ name, type }) =>
+          type !== 'wildcard' || name !== this.opts.ignoreWildcardParameter
+      )
+      .map((parameterDefinition) => parameterDefinition.name);
 
     const parameterPosition = parameterNamesList.indexOf(parameterName);
 
@@ -559,11 +618,12 @@ export default class Layer<
   private _applyPrefix(prefixPath: string): string {
     const isRootPath = this.path === '/';
     const isStrictMode = this.opts.strict === true;
-    const isPrefixHasParameters = prefixPath.includes(':');
     const isPathIsRawRegex =
       this.opts.pathAsRegExp === true && typeof this.path === 'string';
 
-    if (isPrefixHasParameters && isPathIsRawRegex) {
+    const isPrefixPathSyntax = /[!$()*+:?[\\\]^{}]/.test(prefixPath);
+
+    if (isPrefixPathSyntax && isPathIsRawRegex) {
       const currentPath = this.path as string;
       const middlewareBoundary = [
         String.raw`(?:\/|$)`,
@@ -612,12 +672,24 @@ export default class Layer<
           : new RegExp(anchoredPattern, this.opts.sensitive ? '' : 'i');
     } else {
       const options = normalizeLayerOptionsToPathToRegexp(this.opts);
-      const { regexp, keys } = compilePathToRegexp(
-        this.path as string,
-        options
-      );
-      this.regexp = regexp;
-      this.paramNames = keys;
+      const path = this.path as string;
+      let compiled;
+
+      try {
+        compiled = compilePathToRegexp(path, options);
+      } catch (error) {
+        if (!this.opts.ignoreWildcardParameter || !path.endsWith('{/*rest}')) {
+          throw error;
+        }
+
+        compiled = compilePathToRegexp(
+          path.slice(0, -'{/*rest}'.length),
+          options
+        );
+      }
+
+      this.regexp = compiled.regexp;
+      this.paramNames = compiled.keys;
     }
   }
 }
