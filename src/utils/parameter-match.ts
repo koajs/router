@@ -8,11 +8,7 @@
 
 import createHttpError from 'http-errors';
 
-import type {
-  RouterContext,
-  RouterMiddleware,
-  RouterParameterMiddleware
-} from '../types';
+import type { RouterMiddleware, RouterParameterMiddleware } from '../types';
 
 /**
  * Options for createParameterValidationMiddleware helper
@@ -92,43 +88,24 @@ export function createParameterValidationMiddleware(
     );
   };
 
-  const middleware: RouterMiddleware<any, any, any> &
-    RouterParameterMiddleware<any, any, any> = async (
-    argument1: unknown,
-    argument2: unknown,
-    argument3?: unknown
+  const middleware = async (
+    ...args:
+      | Parameters<RouterMiddleware>
+      | Parameters<RouterParameterMiddleware>
   ) => {
-    // called as a normal route middleware: (ctx, next)
-    if (typeof argument1 !== 'string') {
-      const context = argument1 as RouterContext<any, any, any> & {
-        params?: Record<string, string>;
-      };
-      const next = argument2 as Parameters<RouterMiddleware<any, any, any>>[1];
-
-      const parameterValue =
-        context.params && parameterName in context.params
-          ? context.params[parameterName]
-          : undefined;
-
-      if (typeof parameterValue !== 'string') {
-        throw createDefaultHttpError(
-          options.message ??
-            `Missing required parameter "${parameterName}" in route params`
-        );
-      }
-
-      validateValue(parameterValue);
-      return next();
+    const isParamHandler = args.length === 3;
+    const value = isParamHandler ? args[0] : args[0].params?.[parameterName];
+    if (typeof value !== 'string') {
+      throw createDefaultHttpError(
+        options.message ??
+          `Missing required parameter "${parameterName}" in route params`
+      );
     }
 
-    // called as router.param middleware: (value, ctx, next)
-    const value = argument1 as string;
-    // // keep for compatibility (router.param passes ctx as second arg)
-    // void argument2;
-    const next = argument3 as () => Promise<unknown>;
-
     validateValue(value);
-    return next();
+    const next = isParamHandler ? args[2] : args[1];
+    const downstream = next();
+    return downstream;
   };
 
   return middleware;

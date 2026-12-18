@@ -541,41 +541,33 @@ export default class Layer<
     parameterName: string,
     parameterHandler: RouterParameterMiddleware<StateT, ContextT, BodyT>
   ): ParameterMiddleware<StateT, ContextT, BodyT> {
-    // Create a wrapper middleware that handles param deduplication
-    const middleware = ((
-      context: Parameters<RouterMiddleware<StateT, ContextT, BodyT>>[0] & {
-        params: Record<string, string>;
-        _matchedParams?: WeakMap<object, Map<string, string>>;
-      },
-      next: Parameters<RouterMiddleware<StateT, ContextT, BodyT>>[1]
+    const middleware: ParameterMiddleware<StateT, ContextT, BodyT> = (
+      context,
+      next
     ) => {
+      context._matchedParams ??= new WeakMap();
+
       const hasParameter = Object.hasOwn(context.params, parameterName);
-      if (!hasParameter) {
-        const downstream = next();
-        return downstream;
-      }
-
-      if (!context._matchedParams) {
-        context._matchedParams = new WeakMap();
-      }
-
-      const parameterValue = context.params[parameterName];
+      const parameterValue = hasParameter
+        ? context.params[parameterName]
+        : undefined;
       const matchedParameters =
         context._matchedParams.get(parameterHandler) ??
-        new Map<string, string>();
-      const hasMatchedParameter = matchedParameters.has(parameterName);
-      const matchedValue = matchedParameters.get(parameterName);
+        new Map<string, string | undefined>();
       const hasMatchedValue =
-        hasMatchedParameter && matchedValue === parameterValue;
+        matchedParameters.has(parameterName) &&
+        matchedParameters.get(parameterName) === parameterValue;
       if (hasMatchedValue) {
-        return next();
+        const downstream = next();
+        return downstream;
       }
 
       matchedParameters.set(parameterName, parameterValue);
       context._matchedParams.set(parameterHandler, matchedParameters);
 
-      return parameterHandler(parameterValue, context, next);
-    }) as ParameterMiddleware<StateT, ContextT, BodyT>;
+      const result = parameterHandler(parameterValue, context, next);
+      return result;
+    };
 
     middleware.param = parameterName;
     middleware._originalFn = parameterHandler;

@@ -41,7 +41,8 @@ userRouter.param('id', (value, ctx, next) => {
   const uuidRegex =
     /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-  if (!uuidRegex.test(value)) {
+  const isValidId = value !== undefined && uuidRegex.test(value);
+  if (!isValidId) {
     ctx.throw(400, 'Invalid ID format');
   }
 
@@ -50,7 +51,7 @@ userRouter.param('id', (value, ctx, next) => {
 
 // Load user from database for :user parameter
 userRouter.param('user', async (id, ctx, next) => {
-  const user = await User.findById(id);
+  const user = id === undefined ? null : await User.findById(id);
 
   if (!user) {
     ctx.throw(404, 'User not found');
@@ -82,14 +83,16 @@ const resourceRouter = new Router<ResourceState>();
 resourceRouter
   // First: validate format
   .param('id', (value, ctx, next) => {
-    if (!/^\d+$/.test(value)) {
+    const isValidId = value !== undefined && /^\d+$/.test(value);
+    if (!isValidId) {
       ctx.throw(400, 'Invalid ID format');
     }
     return next();
   })
   // Second: load from database
   .param('id', async (value, ctx, next) => {
-    const resource = await Resource.findById(value);
+    const resource =
+      value === undefined ? null : await Resource.findById(value);
     ctx.state.resource = resource;
     return next();
   })

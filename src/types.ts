@@ -169,7 +169,7 @@ export type RouterParameterMiddleware<
   ContextT = DefaultContext,
   BodyT = unknown
 > = (
-  parameterValue: string,
+  parameterValue: string | undefined,
   context: RouterContext<StateT, ContextT, BodyT>,
   next: () => Promise<unknown>
 ) => unknown | Promise<unknown>;
@@ -280,7 +280,7 @@ export type RouterContext<
   /**
    * Track param middleware execution (internal)
    */
-  _matchedParams?: WeakMap<Function, Map<string, string>>;
+  _matchedParams?: WeakMap<Function, Map<string, string | undefined>>;
 };
 
 /**

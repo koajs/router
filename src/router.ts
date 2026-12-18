@@ -1578,7 +1578,9 @@ class RouterImplementation<
     parameter: string,
     middleware: RouterParameterMiddleware<StateT, ContextT>
   ): Router<StateT, ContextT> {
-    if (!this.params[parameter]) {
+    const needsHandlers =
+      !Object.hasOwn(this.params, parameter) || !this.params[parameter];
+    if (needsHandlers) {
       this.params[parameter] = [];
     }
 

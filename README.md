@@ -161,17 +161,19 @@ router.get<UserState, UserContext>(
 
 ### Parameter Middleware Types
 
+TypeScript infers `string | undefined` for the first argument of a `router.param()` handler.
+
 ```typescript
 import type { RouterParameterMiddleware } from '@koa/router';
-import type { Next } from 'koa';
 
-// Type-safe parameter middleware
-router.param('id', ((value: string, ctx: RouterContext, next: Next) => {
-  if (!/^\d+$/.test(value)) {
+const validateId: RouterParameterMiddleware = (value, ctx, next) => {
+  if (value === undefined || !/^\d+$/.test(value)) {
     ctx.throw(400, 'Invalid ID format');
   }
   return next();
-}) as RouterParameterMiddleware);
+};
+
+router.param('id', validateId);
 ```
 
 ### Available Types
@@ -686,6 +688,10 @@ router.use((ctx, next) => {
 
 Run middleware for named route parameters.
 
+If a request omits an optional route, prefix, or wildcard parameter, its handler
+receives `undefined`. For example, `GET /users` matches `/users{/:id}` and calls
+the `id` handler. Use `if (id === undefined) return next();` to allow that request.
+
 **Signature:**
 
 ```typescript
@@ -695,16 +701,13 @@ router.param(param: string, middleware: RouterParameterMiddleware): Router
 **TypeScript Example:**
 
 ```typescript
-import type { RouterParameterMiddleware } from '@koa/router';
-import type { Next } from 'koa';
-
-router.param('user', (async (id: string, ctx: RouterContext, next: Next) => {
-  ctx.state.user = await User.findById(id);
+router.param('user', async (id, ctx, next) => {
+  ctx.state.user = id === undefined ? null : await User.findById(id);
   if (!ctx.state.user) {
     ctx.throw(404, 'User not found');
   }
   return next();
-}) as RouterParameterMiddleware);
+});
 
 router.get('/users/:user', (ctx: RouterContext) => {
   // ctx.state.user is already loaded and typed
@@ -740,7 +743,10 @@ router
 
 **Multiple param handlers:**
 
-You can register multiple param handlers for the same parameter. All handlers will be called in order, and each handler is executed exactly once per request (even if multiple routes match):
+Handlers for the same parameter run in registration order. Within a request,
+the router skips a handler if the value for that parameter hasn't changed since
+the handler last ran. For example, if matching routes capture `a`, `b`, then
+`a`, the handler runs three times. An omitted parameter counts as `undefined`.
 
 ```javascript
 router
@@ -748,7 +754,6 @@ router
   .param('id', checkIdExists)
   .param('id', checkPermissions)
   .get('/resource/:id', handler);
-// All three param handlers run once per request
 ```
 
 ### Router.url() (static)
@@ -1330,6 +1335,8 @@ Unit tests mirror the source tree. For example, `src/router.ts` has its suite in
 and put shared test helpers in `tests/utils/`. `npm run lint:ci` checks the layout.
 
 ### Development Setup
+
+Keep runtime changes compatible with Node.js 22 and later. CI tests Node.js 22, 24, and 26.
 
 Use Node.js 26 and npm 12 or later for development. Install npm 12 with `npm install --global npm@12.2.2` if needed.
 

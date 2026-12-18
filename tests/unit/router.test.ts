@@ -2408,17 +2408,42 @@ describe('Router#url()', () => {
 });
 
 describe('Router#param()', () => {
-  it('skips the handler when an optional route parameter is absent', async () => {
+  it('passes undefined to the handler when an optional route parameter is absent', async () => {
     const router = new Router();
-    router.param('id', () => {
-      assert.fail('Expected no id handler for the collection');
+    router.param('id', async (id, ctx, next) => {
+      if (id === undefined) ctx.throw(404, 'User not found');
+      await next();
     });
     router.get('/users{/:id}', (ctx) => {
-      ctx.body = 'all users';
+      ctx.body = 'user';
     });
 
     const app = new Koa().use(router.routes());
-    await request(app.callback()).get('/users').expect(200, 'all users');
+    const agent = request(app.callback());
+    await agent.get('/users').expect(404, 'User not found');
+    await agent.get('/users/1').expect(200, 'user');
+  });
+
+  it('ignores inherited values whether the route or handler is registered first', async () => {
+    const router = new Router();
+    const capture: RouterParameterMiddleware = async (value, ctx, next) => {
+      ctx.state.value = value === undefined ? 'missing' : value;
+      await next();
+    };
+    const respond: RouterMiddleware = (ctx) => {
+      ctx.body = ctx.state.value;
+    };
+    router.get('/users{/:toString}', respond);
+    router.param('toString', capture);
+    router.param('constructor', capture);
+    router.get('/items{/:constructor}', respond);
+
+    const app = new Koa().use(router.routes());
+    const agent = request(app.callback());
+    await agent.get('/users').expect(200, 'missing');
+    await agent.get('/users/alice').expect(200, 'alice');
+    await agent.get('/items').expect(200, 'missing');
+    await agent.get('/items/book').expect(200, 'book');
   });
 
   it('runs parameter middleware', async () => {
@@ -2426,7 +2451,7 @@ describe('Router#param()', () => {
     const router = new Router();
     app.use(router.routes());
     router
-      .param('user', (id: string, ctx, next) => {
+      .param('user', (id, ctx, next) => {
         ctx.user = { name: 'alex' };
         if (!id) {
           ctx.status = 404;
@@ -2449,7 +2474,7 @@ describe('Router#param()', () => {
     const app = new Koa();
     const router = new Router();
     router
-      .param('user', (id: string, ctx, next) => {
+      .param('user', (id, ctx, next) => {
         ctx.user = { name: 'alex' };
         if (ctx.ranFirst) {
           ctx.user.ordered = 'parameters';
@@ -2462,7 +2487,7 @@ describe('Router#param()', () => {
 
         return next();
       })
-      .param('first', (id: string, ctx, next) => {
+      .param('first', (id, ctx, next) => {
         ctx.ranFirst = true;
         if (ctx.user) {
           ctx.ranFirst = false;
@@ -2494,19 +2519,19 @@ describe('Router#param()', () => {
     const app = new Koa();
     const router = new Router();
     router
-      .param('a', (id: string, ctx, next) => {
+      .param('a', (id, ctx, next) => {
         ctx.state.loaded = [id];
         return next();
       })
-      .param('d', (id: string, ctx, next) => {
+      .param('d', (id, ctx, next) => {
         ctx.state.loaded.push(id);
         return next();
       })
-      .param('c', (id: string, ctx, next) => {
+      .param('c', (id, ctx, next) => {
         ctx.state.loaded.push(id);
         return next();
       })
-      .param('b', (id: string, ctx, next) => {
+      .param('b', (id, ctx, next) => {
         ctx.state.loaded.push(id);
         return next();
       })
@@ -2534,7 +2559,7 @@ describe('Router#param()', () => {
       };
     });
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         ctx.params.id = 'ran';
         if (!id) {
           ctx.status = 404;
@@ -2562,17 +2587,17 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         calls.push('param1');
         ctx.state.param1 = true;
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         calls.push('param2');
         ctx.state.param2 = true;
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         calls.push('param3');
         ctx.state.param3 = true;
         return next();
@@ -2604,7 +2629,7 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         calls.push('param1');
         return next();
       })
@@ -2612,7 +2637,7 @@ describe('Router#param()', () => {
         calls.push('get1');
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         calls.push('param2');
         return next();
       })
@@ -2640,6 +2665,44 @@ describe('Router#param()', () => {
     );
   });
 
+  it('reloads state when a previous id returns on a later route', async () => {
+    const router = new Router();
+    const pass: RouterMiddleware = (_ctx, next) => next();
+    router.param('id', async (id, ctx, next) => {
+      ctx.state.id = id;
+      await next();
+    });
+    router.get('/:id/b', pass);
+    router.get('/a/:id', pass);
+    router.get('/:id/b', (ctx) => {
+      ctx.body = ctx.state.id;
+    });
+
+    const app = new Koa().use(router.routes());
+    await request(app.callback()).get('/a/b').expect(200, 'a');
+  });
+
+  it('skips only consecutive omissions of an id', async ({ mock }) => {
+    const router = new Router();
+    const capture = mock.fn<(id: string | undefined) => void>();
+    const pass: RouterMiddleware = (_ctx, next) => next();
+    router.param('id', async (id, _ctx, next) => {
+      capture(id);
+      await next();
+    });
+    router.get('/users/42{/:id}', pass);
+    router.get('/users/42{/:id}', pass);
+    router.get('/users/:id', pass);
+    router.get('/users/42{/:id}', (ctx) => {
+      ctx.status = 204;
+    });
+
+    const app = new Koa().use(router.routes());
+    await request(app.callback()).get('/users/42').expect(204);
+    const values = capture.mock.calls.map((call) => call.arguments[0]);
+    assert.deepStrictEqual(values, [undefined, '42', undefined]);
+  });
+
   it('does not call param handler multiple times with use middleware', async () => {
     const app = new Koa();
     const router = new Router();
@@ -2650,7 +2713,7 @@ describe('Router#param()', () => {
         calls.push('use1');
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         calls.push('param1');
         return next();
       })
@@ -2684,7 +2747,7 @@ describe('Router#param()', () => {
 
     for (const exclusive of [true, 'specificity', false] as const) {
       const scopedRouter = new Router({ exclusive });
-      const parameterCalls: string[] = [];
+      const parameterCalls: Array<string | undefined> = [];
       scopedRouter
         .param('id', (id, ctx, next) => {
           parameterCalls.push(id);
@@ -2700,7 +2763,7 @@ describe('Router#param()', () => {
       assert.deepStrictEqual(parameterCalls, ['groups', '42']);
     }
 
-    const sharedCalls: string[] = [];
+    const sharedCalls: Array<string | undefined> = [];
     const sharedHandler: RouterParameterMiddleware = (value, ctx, next) => {
       sharedCalls.push(value);
       return next();
@@ -2722,7 +2785,7 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         calls.push('param1');
         ctx.state.id = id;
         return next();
@@ -2758,18 +2821,14 @@ describe('Router#param()', () => {
     const router = new Router();
     const calls: string[] = [];
 
-    const firstParamHandler: RouterParameterMiddleware = (
-      id: string,
-      ctx,
-      next
-    ) => {
+    const firstParamHandler: RouterParameterMiddleware = (id, ctx, next) => {
       calls.push('param1');
       ctx.state.param1 = true;
       return next();
     };
     router.params['id'] = firstParamHandler;
 
-    router.param('id', (id: string, ctx, next) => {
+    router.param('id', (id, ctx, next) => {
       calls.push('param2');
       ctx.state.param2 = true;
       return next();
@@ -2799,12 +2858,12 @@ describe('Router#param()', () => {
     const router = new Router();
     const callOrder: string[] = [];
 
-    router.param('id', (id: string, ctx, next) => {
+    router.param('id', (id, ctx, next) => {
       callOrder.push(`param-id:${id}`);
       return next();
     });
 
-    router.param('subId', (subId: string, ctx, next) => {
+    router.param('subId', (subId, ctx, next) => {
       callOrder.push(`param-subId:${subId}`);
       return next();
     });
@@ -2832,17 +2891,17 @@ describe('Router#param()', () => {
     const router = new Router();
     const callOrder: string[] = [];
 
-    router.param('c', (val: string, ctx, next) => {
+    router.param('c', (val, ctx, next) => {
       callOrder.push(`c:${val}`);
       return next();
     });
 
-    router.param('a', (val: string, ctx, next) => {
+    router.param('a', (val, ctx, next) => {
       callOrder.push(`a:${val}`);
       return next();
     });
 
-    router.param('b', (val: string, ctx, next) => {
+    router.param('b', (val, ctx, next) => {
       callOrder.push(`b:${val}`);
       return next();
     });
@@ -6094,27 +6153,27 @@ describe('guards are not skipped', () => {
   describe('optional prefix parameters', () => {
     const omitted = {};
     const unversioned = { prefix: omitted, item: '7' };
-    const version = createParameterValidationMiddleware('version', /^v\d+$/);
 
-    it('validates the version only when present', async ({ mock }) => {
-      const router = itemsRouter('/api{/:version}');
-      const validate = mock.fn(version);
-      router.param('version', validate);
+    it('validates the version even when omitted', async () => {
+      const version = createParameterValidationMiddleware('version', /^v\d+$/);
+      const router = itemsRouter('/api{/:version}').param('version', version);
       const agent = client(router);
 
-      await agent.get('/api/items/7').expect(200, unversioned);
-      assert.strictEqual(validate.mock.callCount(), 0);
+      const missing = 'Missing required parameter "version" in route params';
+      await agent.get('/api/items/7').expect(400, missing);
       const prefix = { version: 'v1' };
       await agent.get('/api/v1/items/7').expect(200, { prefix, item: '7' });
-      assert.strictEqual(validate.mock.callCount(), 1);
       await agent.get('/api/wrong/items/7').expect(400);
-      assert.strictEqual(validate.mock.callCount(), 2);
     });
 
-    it('skips a version captured only by the parent', async ({ mock }) => {
+    it('passes undefined once when only the parent captured a version', async () => {
       const child = itemsRouter('/api{/:version}');
-      const validate = mock.fn(version);
-      child.param('version', validate);
+      let calls = 0;
+      child.param('version', async (value, _ctx, next) => {
+        assert.strictEqual(value, undefined);
+        calls++;
+        await next();
+      });
       const parent = new Router();
       parent.use('/:service/:version', async (_ctx, next) => {
         await next();
@@ -6124,7 +6183,7 @@ describe('guards are not skipped', () => {
       const agent = client(parent);
       const prefix = { service: 'api' };
       await agent.get('/api/items/7').expect(200, { prefix, item: '7' });
-      assert.strictEqual(validate.mock.callCount(), 0);
+      assert.strictEqual(calls, 1);
     });
 
     it('separates an optional mount parameter from a route with the same name', async () => {
@@ -6135,6 +6194,36 @@ describe('guards are not skipped', () => {
       await agent.get('/api/items/7').expect(200, unversioned);
       await agent.get('/api/v1/items/7').expect(200, { prefix, item: '7' });
     });
+  });
+
+  it('lets a tenant check deny an omitted prefix parameter', async () => {
+    const router = new Router({ prefix: '/api{/:tenant}' });
+    router.param('tenant', async (tenant, ctx, next) => {
+      if (tenant !== 'acme') ctx.throw(403);
+      await next();
+    });
+    router.get('/data', (ctx) => {
+      ctx.body = 'data';
+    });
+
+    const agent = client(router);
+    await agent.get('/api/data').expect(403);
+    await agent.get('/api/acme/data').expect(200, 'data');
+  });
+
+  it('lets a path check deny an omitted wildcard', async () => {
+    const router = new Router();
+    router.param('path', async (path, ctx, next) => {
+      if (path === undefined) ctx.throw(403);
+      await next();
+    });
+    router.get('/files{/*path}', (ctx) => {
+      ctx.body = 'files';
+    });
+
+    const agent = client(router);
+    await agent.get('/files').expect(403);
+    await agent.get('/files/a/b').expect(200, 'files');
   });
 
   describe('prefix parameters', () => {

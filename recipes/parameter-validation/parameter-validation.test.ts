@@ -8,18 +8,18 @@ import * as http from 'node:http';
 import Router, { RouterContext } from '../router-module-loader';
 import request from 'supertest';
 import Koa from 'koa';
-import { Next } from '../common';
 
 describe('Parameter Validation', () => {
   it('should validate UUID format with router.param()', async () => {
     const app = new Koa();
     const router = new Router();
 
-    router.param('id', (value: string, ctx: RouterContext, next: Next) => {
+    router.param('id', (value, ctx, next) => {
       const uuidRegex =
         /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-      if (!uuidRegex.test(value)) {
+      const isValidId = value !== undefined && uuidRegex.test(value);
+      if (!isValidId) {
         ctx.throw(400, 'Invalid ID format');
       }
 
@@ -58,8 +58,8 @@ describe('Parameter Validation', () => {
       }
     };
 
-    router.param('user', async (id: string, ctx: RouterContext, next: Next) => {
-      const user = await User.findById(id);
+    router.param('user', async (id, ctx, next) => {
+      const user = id === undefined ? null : await User.findById(id);
 
       if (!user) {
         ctx.throw(404, 'User not found');
@@ -104,22 +104,20 @@ describe('Parameter Validation', () => {
     let validationCalled = false;
     let loadCalled = false;
 
-    router.param('id', (value: string, ctx: RouterContext, next: Next) => {
-      if (!/^\d+$/.test(value)) {
+    router.param('id', (value, ctx, next) => {
+      const isValidId = value !== undefined && /^\d+$/.test(value);
+      if (!isValidId) {
         ctx.throw(400, 'Invalid ID format');
       }
       validationCalled = true;
       return next();
     });
 
-    router.param(
-      'id',
-      async (value: string, ctx: RouterContext, next: Next) => {
-        ctx.state.resource = { id: value, loaded: true };
-        loadCalled = true;
-        return next();
-      }
-    );
+    router.param('id', (value, ctx, next) => {
+      ctx.state.resource = { id: value, loaded: true };
+      loadCalled = true;
+      return next();
+    });
 
     router.get('/resource/:id', (ctx: RouterContext) => {
       ctx.body = ctx.state.resource;
