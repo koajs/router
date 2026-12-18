@@ -346,7 +346,7 @@ class RouterImplementation<
   ): void {
     const nestedRouter = middlewareWithRouter.router!;
 
-    const clonedRouter = this._cloneRouter(nestedRouter);
+    const nestedLayers = [...nestedRouter.stack];
 
     const isMountPathHasParameters = this._hasPathParameters(mountPath);
     const isRouterPrefixHasParameters = this._hasPathParameters(
@@ -362,13 +362,8 @@ class RouterImplementation<
       return mountedRouters.get(router)!;
     };
 
-    for (
-      let routeIndex = 0;
-      routeIndex < clonedRouter.stack.length;
-      routeIndex++
-    ) {
-      const nestedLayer = clonedRouter.stack[routeIndex];
-      const clonedLayer = this._cloneLayer(nestedLayer);
+    for (const nestedLayer of nestedLayers) {
+      const clonedLayer = Layer.clone(nestedLayer, nestedRouter.params);
 
       if (mountPath && typeof mountPath === 'string') {
         clonedLayer.setPrefix(mountPath);
@@ -396,69 +391,8 @@ class RouterImplementation<
         clonedLayer.hosts.push(nestedRouter.host);
       }
 
+      applyAllParameterMiddleware<StateT, ContextT>(clonedLayer, this.params);
       this.stack.push(clonedLayer);
-      clonedRouter.stack[routeIndex] = clonedLayer;
-    }
-
-    if (this.params) {
-      this._applyParamMiddlewareToRouter(clonedRouter);
-    }
-  }
-
-  /**
-   * Clone a router instance
-   * @private
-   */
-  private _cloneRouter(
-    sourceRouter: Router<StateT, ContextT>
-  ): Router<StateT, ContextT> {
-    return Object.assign(
-      Object.create(Object.getPrototypeOf(sourceRouter)),
-      sourceRouter,
-      {
-        stack: [...sourceRouter.stack]
-      }
-    );
-  }
-
-  /**
-   * Clone a layer instance (deep clone to avoid shared references)
-   * @private
-   */
-  private _cloneLayer(
-    sourceLayer: Layer<StateT, ContextT>
-  ): Layer<StateT, ContextT> {
-    const cloned = Object.assign(
-      Object.create(Object.getPrototypeOf(sourceLayer)),
-      sourceLayer,
-      {
-        // Deep clone arrays and objects to avoid shared references
-        stack: [...sourceLayer.stack],
-        methods: [...sourceLayer.methods],
-        paramNames: [...sourceLayer.paramNames],
-        opts: { ...sourceLayer.opts }
-      }
-    ) as Layer<StateT, ContextT>;
-
-    return cloned;
-  }
-
-  /**
-   * Apply this router's param middleware to a nested router
-   * @private
-   */
-  private _applyParamMiddlewareToRouter(
-    targetRouter: Router<StateT, ContextT>
-  ): void {
-    const parameterNames = Object.keys(this.params);
-
-    for (const parameterName of parameterNames) {
-      const parameterMiddleware = this.params[parameterName];
-      applyParameterMiddlewareToRoute<StateT, ContextT>(
-        targetRouter,
-        parameterName,
-        parameterMiddleware
-      );
     }
   }
 
@@ -561,12 +495,15 @@ class RouterImplementation<
     const previousPrefix = this.opts.prefix || '';
     const normalizedPrefix = currentPrefix.replace(/\/$/, '');
     const isPrefixHasParameters = this._hasPathParameters(normalizedPrefix);
+    const updateParameters =
+      isPrefixHasParameters || this._hasPathParameters(previousPrefix);
 
     this.opts.prefix = normalizedPrefix;
 
     for (const route of this.stack) {
       this._updateRoutePrefix(route, previousPrefix);
       this._updateRouteCaptureOptions(route, isPrefixHasParameters);
+      if (updateParameters) this._refreshParameterMiddleware(route);
     }
   }
 
@@ -598,6 +535,27 @@ class RouterImplementation<
   ): void {
     route.path = this._getUnprefixedPath(route, previousPrefix);
     route.setPrefix(this.opts.prefix || '');
+  }
+
+  private _refreshParameterMiddleware(route: Layer<StateT, ContextT>): void {
+    const isParam =
+      route.isParamMiddleware ?? Layer.prototype.isParamMiddleware;
+    const pending = new Set(Object.keys(this.params));
+    const handlers = route.stack.filter(isParam);
+    if (handlers.length > 0) {
+      route.stack = route.stack.filter((fn) => !isParam(fn));
+      for (const handler of handlers) {
+        route.param(handler.param, handler._originalFn);
+        pending.delete(handler.param);
+      }
+    }
+    for (const name of pending) {
+      applyParameterMiddlewareToRoute<StateT, ContextT>(
+        route,
+        name,
+        this.params[name]
+      );
+    }
   }
 
   private _updateRouteCaptureOptions(
@@ -843,16 +801,72 @@ class RouterImplementation<
 
           return next();
         },
-        ...((isForced
-          ? layer.stack.filter(
-              (middleware) =>
-                !('param' in middleware && '_originalFn' in middleware)
-            )
-          : layer.stack) as RouterMiddleware<StateT, ContextT>[])
+        ...(isForced ? this._forcedMiddleware(layer) : layer.stack)
       );
     }
 
     return middlewareChain;
+  }
+
+  private _forcedMiddleware(layer: Layer<StateT, ContextT>) {
+    if (layer.isParamMiddleware) {
+      const guards = layer.stack.filter((fn) => !layer.isParamMiddleware(fn));
+      return guards;
+    }
+
+    const legacy = layer.stack.map((fn) => this._legacyGuard(fn));
+    return legacy;
+  }
+
+  private _legacyGuard(
+    fn: RouterMiddleware<StateT, ContextT>
+  ): RouterMiddleware<StateT, ContextT> {
+    const name = 'param' in fn && fn.param;
+    const handler = '_originalFn' in fn && fn._originalFn;
+    const marked = typeof name === 'string' && typeof handler === 'function';
+    if (!marked) return fn;
+
+    return (ctx, next) => {
+      const restore = this._skipLegacyParam(ctx, name, handler);
+      try {
+        const result = fn(ctx, () => {
+          restore();
+          const downstream = next();
+          return downstream;
+        });
+        return result;
+      } finally {
+        restore();
+      }
+    };
+  }
+
+  private _skipLegacyParam(
+    ctx: RouterContext<StateT, ContextT>,
+    name: string,
+    handler: Function
+  ) {
+    const { params } = ctx;
+    const value = Object.hasOwn(params, name) ? params[name] : undefined;
+    const previous = Object.getOwnPropertyDescriptor(ctx, '_matchedParams');
+    let active = true;
+    const restore = () => {
+      if (!active) return;
+      active = false;
+      if (previous) Object.defineProperty(ctx, '_matchedParams', previous);
+      else delete ctx._matchedParams;
+    };
+    const skipped = new WeakMap([[handler, new Map([[name, value]])]]);
+    Object.defineProperty(ctx, '_matchedParams', {
+      configurable: true,
+      get() {
+        if (ctx.params === params) return skipped;
+        restore();
+        const current = ctx._matchedParams;
+        return current;
+      }
+    });
+    return restore;
   }
 
   private _mergeMiddleware(layers: typeof this.stack, missing: typeof layers) {
@@ -1578,21 +1592,21 @@ class RouterImplementation<
     parameter: string,
     middleware: RouterParameterMiddleware<StateT, ContextT>
   ): Router<StateT, ContextT> {
-    const needsHandlers =
-      !Object.hasOwn(this.params, parameter) || !this.params[parameter];
-    if (needsHandlers) {
-      this.params[parameter] = [];
+    const hasHandlers = Object.hasOwn(this.params, parameter);
+    const existing = hasHandlers ? this.params[parameter] : undefined;
+    if (Array.isArray(existing)) {
+      existing.push(middleware);
+    } else if (hasHandlers) {
+      this.params[parameter] = existing ? [existing, middleware] : [middleware];
+    } else {
+      const handlers = [middleware];
+      Object.defineProperty(this.params, parameter, {
+        value: handlers,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
     }
-
-    if (!Array.isArray(this.params[parameter])) {
-      this.params[parameter] = [
-        this.params[parameter] as RouterParameterMiddleware<StateT, ContextT>
-      ];
-    }
-
-    (
-      this.params[parameter] as RouterParameterMiddleware<StateT, ContextT>[]
-    ).push(middleware);
 
     for (const route of this.stack) {
       route.param(parameter, middleware);

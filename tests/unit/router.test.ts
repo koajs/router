@@ -2446,6 +2446,27 @@ describe('Router#param()', () => {
     await agent.get('/items/book').expect(200, 'book');
   });
 
+  it('handles __proto__ as an optional parameter in either registration order', async () => {
+    const router = new Router();
+    const respond: RouterMiddleware = (ctx) => {
+      ctx.body = ctx.state.value;
+    };
+    router.get('/before{/:__proto__}', respond);
+    router.param('__proto__', async (value, ctx, next) => {
+      assert.strictEqual(Object.getPrototypeOf(ctx.params), Object.prototype);
+      ctx.state.value = value ?? 'missing';
+      await next();
+    });
+    router.get('/after{/:__proto__}', respond);
+
+    const agent = request(new Koa().use(router.routes()).callback());
+    await agent.get('/before').expect(200, 'missing');
+    await agent.get('/before/a%20b').expect(200, 'a b');
+    await agent.get('/after').expect(200, 'missing');
+    await agent.get('/after/book').expect(200, 'book');
+    assert.strictEqual(Object.getPrototypeOf(router.params), Object.prototype);
+  });
+
   it('runs parameter middleware', async () => {
     const app = new Koa();
     const router = new Router();
@@ -2682,6 +2703,32 @@ describe('Router#param()', () => {
     await request(app.callback()).get('/a/b').expect(200, 'a');
   });
 
+  it('reuses the author when a reviewer is omitted', async ({ mock }) => {
+    const router = new Router();
+    const pass: RouterMiddleware = (_ctx, next) => next();
+    const loadAuthor = mock.fn((id: string | undefined) => ({ id }));
+    router.param('author', async (id, ctx, next) => {
+      ctx.state.author = loadAuthor(id);
+      await next();
+    });
+    router.param('reviewer', async (id, ctx, next) => {
+      ctx.state.reviewer = id === undefined ? null : { id };
+      await next();
+    });
+    router.use('/authors/:author', pass);
+    router.get('/authors/:author{/reviewers/:reviewer}', pass);
+    router.get('/authors/:author', (ctx) => {
+      const { author, reviewer } = ctx.state;
+      ctx.body = { author, reviewer };
+    });
+
+    const app = new Koa().use(router.routes());
+    const author = { id: '42' };
+    const expected = { author, reviewer: null };
+    await request(app.callback()).get('/authors/42').expect(200, expected);
+    assert.strictEqual(loadAuthor.mock.callCount(), 1);
+  });
+
   it('skips only consecutive omissions of an id', async ({ mock }) => {
     const router = new Router();
     const capture = mock.fn<(id: string | undefined) => void>();
@@ -2826,7 +2873,12 @@ describe('Router#param()', () => {
       ctx.state.param1 = true;
       return next();
     };
-    router.params['id'] = firstParamHandler;
+    Object.defineProperty(router.params, 'id', {
+      value: firstParamHandler,
+      enumerable: true,
+      writable: true,
+      configurable: false
+    });
 
     router.param('id', (id, ctx, next) => {
       calls.push('param2');
@@ -5325,6 +5377,26 @@ describe('guards are not skipped', () => {
   }
 
   describe('router.use(fn) runs for every route of its router', () => {
+    it('preserves mounted guards that copy parameter middleware properties', async () => {
+      const calls = { count: 0 };
+      const layer = new Layer('/:tenant', ['GET'], []);
+      layer.param('tenant', (_id, _ctx, next) => next());
+      const check = Object.assign(guard(calls), layer.stack[0]);
+      const secret: RouterMiddleware = (ctx) => {
+        ctx.body = 'secret';
+      };
+      const child = new Router();
+      child.use(check);
+      child.get('/secret', secret);
+      child.get(/^\/raw$/, secret);
+      const parent = new Router().use('/api/:tenant', child.routes());
+      const agent = client(parent);
+
+      await agent.get('/api/acme/secret').expect(denied);
+      await agent.get('/raw').expect(denied);
+      assert.strictEqual(calls.count, 2);
+    });
+
     it('a RegExp route, which takes no prefix', async () => {
       const calls = { count: 0 };
       const router = new Router({ prefix: '/api' });
@@ -5457,6 +5529,129 @@ describe('guards are not skipped', () => {
         .set('Connection', 'close')
         .expect(200, { tenant: 'acme' });
       assert.deepStrictEqual(seen, ['acme', 'guard']);
+    });
+
+    function mountLegacyChild(
+      check: RouterMiddleware,
+      validate: RouterParameterMiddleware
+    ) {
+      const child = new Router({ prefix: '/api/:tenant' });
+      child.param('tenant', validate);
+      child.use(check);
+      Object.assign(child.stack[0], { isParamMiddleware: undefined });
+      const respond: RouterMiddleware = (ctx) => {
+        ctx.body = ctx.params;
+      };
+      child.get(/^\/raw$/, respond);
+      child.get('/items', respond);
+
+      const parent = new Router();
+      parent.use('/:tenant', (_ctx, next) => next());
+      parent.use(child.routes());
+      const agent = client(parent);
+      return agent;
+    }
+
+    for (const metadata of ['none', 'different', 'identical']) {
+      it(`runs the legacy guard with ${metadata} metadata and skips the unmatched validator`, async () => {
+        const calls = { count: 0 };
+        const validate = createParameterValidationMiddleware(
+          'tenant',
+          /^acme$/
+        );
+        const check = guard(calls);
+        const pass: RouterParameterMiddleware = (_id, _ctx, next) => next();
+        const original = metadata === 'identical' ? validate : pass;
+        if (metadata !== 'none') {
+          Object.assign(check, { param: 'tenant', _originalFn: original });
+        }
+        const agent = mountLegacyChild(check, validate);
+        await agent.get('/raw').expect(denied);
+        await agent
+          .get('/raw')
+          .set('Authorization', 'yes')
+          .expect(200, { tenant: 'raw' });
+        await agent
+          .get('/api/other/items')
+          .set('Authorization', 'yes')
+          .expect(400);
+        assert.strictEqual(calls.count, 2);
+      });
+    }
+
+    it('runs the same validator in a router called directly by a legacy guard', async () => {
+      const inner = new Router();
+      const validate: RouterParameterMiddleware = (_id, ctx) => {
+        ctx.status = ctx.router === inner ? 403 : 400;
+      };
+      inner.param('tenant', validate);
+      inner.get('/:tenant', (ctx) => {
+        ctx.status = 204;
+      });
+      const dispatch = inner.routes();
+      const check: RouterMiddleware = (ctx, next) => {
+        assert.strictEqual(ctx.params.tenant, 'raw');
+        const result = dispatch(ctx, next);
+        return result;
+      };
+      Object.assign(check, { param: 'tenant', _originalFn: validate });
+      await mountLegacyChild(check, validate).get('/raw').expect(403);
+    });
+
+    it('skips validators for parameters the route ignores', async () => {
+      const router = new Router({ ignoreCaptures: true });
+      const validate = createParameterValidationMiddleware('id', /^\d+$/);
+      const respond: RouterMiddleware = (ctx) => {
+        ctx.body = ctx.params;
+      };
+      router.param('id', validate);
+      router.get('/users/:id', respond);
+      router.get('/items{/:id}', respond);
+
+      const agent = client(router);
+      await agent.get('/users/42').expect(200, {});
+      await agent.get('/items').expect(200, {});
+    });
+
+    it('still validates an omitted id after an ignored capture', async ({
+      mock
+    }) => {
+      const first = new Router({ ignoreCaptures: true });
+      const second = new Router();
+      const validate = createParameterValidationMiddleware('id', /^\d+$/);
+      const pass = mock.fn<RouterMiddleware>((_ctx, next) => next());
+      first.param('id', validate).get('/users/:id', pass);
+      second.param('id', validate).get('/users/42{/:id}', (ctx) => {
+        ctx.status = 204;
+      });
+
+      const agent = client(first, second);
+      const missing = 'Missing required parameter "id" in route params';
+      await agent.get('/users/42').expect(400, missing);
+      assert.strictEqual(pass.mock.callCount(), 1);
+    });
+
+    it('uses the capture settings of the mounted layer for optional parameters', async () => {
+      const child = new Router({ ignoreCaptures: true });
+      const path = '/items{/:id}';
+      const pass: RouterMiddleware = (_ctx, next) => next();
+      child.param('id', async (id, ctx, next) => {
+        ctx.state.id = id ?? 'omitted';
+        await next();
+      });
+      child.register(path, [], pass);
+      child.get(path, (ctx) => {
+        ctx.body = ctx.state.id ?? 'ignored';
+      });
+
+      const parent = new Router().use('/api/:tenant', child.routes());
+      const mounted = client(parent);
+      await mounted.get('/api/acme/items').expect(200, 'omitted');
+      await mounted.get('/api/acme/items/42').expect(200, '42');
+
+      const direct = client(child);
+      await direct.get('/items').expect(200, 'ignored');
+      await direct.get('/items/42').expect(200, 'ignored');
     });
 
     it('keeps prefix parameters when the route ignores its captures', async () => {
@@ -6150,13 +6345,28 @@ describe('guards are not skipped', () => {
     return router;
   }
 
-  describe('optional prefix parameters', () => {
-    const omitted = {};
-    const unversioned = { prefix: omitted, item: '7' };
+  it('validates only parameters still declared after replacing the prefix', async () => {
+    const validate = createParameterValidationMiddleware('version', /^v\d+$/);
+    const router = itemsRouter('/api{/:version}').param('version', validate);
+    router.get('/posts{/:version}', (ctx) => {
+      ctx.body = 'posts';
+    });
+    const agent = client(router);
+    router.prefix('/v2');
+    await agent.get('/v2/items/7').expect(200);
+    await agent.get('/v2/posts').expect(400);
+    await agent.get('/v2/posts/v1').expect(200, 'posts');
+
+    router.prefix('/api{/:version}');
+    await agent.get('/api/items/7').expect(400);
+    await agent.get('/api/v1/items/7').expect(200);
+  });
+
+  describe('optional prefix validation', () => {
+    const validate = createParameterValidationMiddleware('version', /^v\d+$/);
 
     it('validates the version even when omitted', async () => {
-      const version = createParameterValidationMiddleware('version', /^v\d+$/);
-      const router = itemsRouter('/api{/:version}').param('version', version);
+      const router = itemsRouter('/api{/:version}').param('version', validate);
       const agent = client(router);
 
       const missing = 'Missing required parameter "version" in route params';
@@ -6166,6 +6376,77 @@ describe('guards are not skipped', () => {
       await agent.get('/api/wrong/items/7').expect(400);
     });
 
+    it('allows a fallback while validating supplied versions', async () => {
+      const router = new Router({ prefix: '/api{/:version}' });
+      router.param('version', async (version, ctx, next) => {
+        if (version === undefined) {
+          await next();
+          return;
+        }
+        await validate(version, ctx, next);
+      });
+      router.get('/items', (ctx) => {
+        ctx.body = ctx.params.version ?? 'unversioned';
+      });
+
+      const agent = client(router);
+      await agent.get('/api/items').expect(200, 'unversioned');
+      await agent.get('/api/v1/items').expect(200, 'v1');
+      await agent.get('/api/wrong/items').expect(400);
+    });
+  });
+
+  function legacyItemsRouter() {
+    const child = new Router();
+    const respond: RouterMiddleware = (ctx) => {
+      ctx.body = 'items';
+    };
+    child.get('/items', Object.assign(respond, { param: 'tenant' }));
+    const [layer] = child.stack;
+    Object.assign(layer, {
+      isParamMiddleware: undefined,
+      _createParamMiddleware(name: string, handler: RouterParameterMiddleware) {
+        const check: RouterMiddleware = async (ctx, next) => {
+          if (!Object.hasOwn(ctx.params, name)) {
+            await next();
+            return;
+          }
+          await handler(ctx.params[name], ctx, next);
+        };
+        return check;
+      },
+      _insertParamMiddleware(stack: RouterMiddleware[], fn: RouterMiddleware) {
+        const index = stack.findIndex((item) => !('param' in item));
+        const position = index === -1 ? stack.length : index;
+        stack.splice(position, 0, fn);
+      }
+    });
+    return child;
+  }
+
+  describe('parent parameters on legacy layers', () => {
+    for (const order of ['before', 'after']) {
+      it(`enforces parent parameters registered ${order} mounting a legacy layer`, async () => {
+        const child = legacyItemsRouter();
+        const parent = new Router();
+        const validate = createParameterValidationMiddleware(
+          'tenant',
+          /^acme$/
+        );
+        if (order === 'before') parent.param('tenant', validate);
+        parent.use('/api{/:tenant}', child.routes());
+        if (order === 'after') parent.param('tenant', validate);
+
+        const agent = client(parent);
+        await agent.get('/api/items').expect(400);
+        await agent.get('/api/acme/items').expect(200, 'items');
+        await agent.get('/api/other/items').expect(400);
+        assert.deepStrictEqual(child.params, {});
+      });
+    }
+  });
+
+  describe('optional prefix parameters on nested routers', () => {
     it('passes undefined once when only the parent captured a version', async () => {
       const child = itemsRouter('/api{/:version}');
       let calls = 0;
@@ -6190,6 +6471,8 @@ describe('guards are not skipped', () => {
       const child = itemsRouter();
       const parent = new Router().use('/api{/:item}', child.routes());
       const agent = client(parent);
+      const omitted = {};
+      const unversioned = { prefix: omitted, item: '7' };
       const prefix = { item: 'v1' };
       await agent.get('/api/items/7').expect(200, unversioned);
       await agent.get('/api/v1/items/7').expect(200, { prefix, item: '7' });

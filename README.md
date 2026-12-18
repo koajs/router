@@ -537,6 +537,26 @@ router.get(
 );
 ```
 
+By default, `createParameterValidationMiddleware()` rejects a missing value
+with HTTP 400 before the route handler runs. To serve unversioned requests,
+allow `undefined` before validating supplied versions.
+
+```javascript
+import Router, { createParameterValidationMiddleware } from '@koa/router';
+
+const api = new Router({ prefix: '/api{/:version}' });
+const validate = createParameterValidationMiddleware('version', /^v\d+$/);
+
+api.param('version', (version, ctx, next) => {
+  if (version === undefined) return next();
+  return validate(version, ctx, next);
+});
+
+api.get('/items', (ctx) => {
+  ctx.body = ctx.params.version ?? 'unversioned';
+});
+```
+
 ### router.routes()
 
 Returns router middleware which dispatches matched routes.
@@ -720,27 +740,6 @@ router.get('/users/:user/friends', (ctx: RouterContext) => {
 });
 ```
 
-**JavaScript Example:**
-
-```javascript
-router
-  .param('user', async (id, ctx, next) => {
-    ctx.state.user = await User.findById(id);
-    if (!ctx.state.user) {
-      ctx.throw(404, 'User not found');
-    }
-    return next();
-  })
-  .get('/users/:user', (ctx) => {
-    // ctx.state.user is already loaded
-    ctx.body = ctx.state.user;
-  })
-  .get('/users/:user/friends', (ctx) => {
-    // ctx.state.user is available here too
-    return ctx.state.user.getFriends();
-  });
-```
-
 **Multiple param handlers:**
 
 Handlers for the same parameter run in registration order. Within a request,
@@ -754,6 +753,47 @@ router
   .param('id', checkIdExists)
   .param('id', checkPermissions)
   .get('/resource/:id', handler);
+```
+
+**Sharing state across matching routes**
+
+Changing `ctx.state` doesn't cause a parameter handler to run again. Store
+each resource in its own field so an omitted reviewer can't clear the author.
+
+```javascript
+router.param('author', async (id, ctx, next) => {
+  ctx.state.author = id === undefined ? null : await User.findById(id);
+  if (!ctx.state.author) ctx.throw(404, 'Author not found');
+  return next();
+});
+
+router.param('reviewer', async (id, ctx, next) => {
+  ctx.state.reviewer = id === undefined ? null : await User.findById(id);
+  if (id !== undefined && !ctx.state.reviewer)
+    ctx.throw(404, 'Reviewer not found');
+  return next();
+});
+
+router.get('/authors/:author{/reviewers/:reviewer}', (ctx) => {
+  const { author, reviewer } = ctx.state;
+  ctx.body = { author, reviewer };
+});
+```
+
+If both handlers write to `ctx.state.user`, an omitted reviewer can clear or
+replace the author. A later route with the same `:author` skips the author
+handler. Check the record where you use it and reload only on a mismatch.
+This example assumes globally unique string IDs.
+
+```javascript
+router.get('/authors/:author', async (ctx) => {
+  const { author } = ctx.params;
+  if (ctx.state.user?.id !== author) {
+    ctx.state.user = await User.findById(author);
+  }
+  if (!ctx.state.user) ctx.throw(404, 'Author not found');
+  ctx.body = ctx.state.user;
+});
 ```
 
 ### Router.url() (static)

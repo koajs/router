@@ -16,6 +16,11 @@ import {
   normalizeLayerOptionsToPathToRegexp
 } from './utils/path-to-regexp-wrapper';
 import { safeDecodeURIComponent } from './utils/safe-decode-uri-components';
+import { normalizeParameterMiddleware } from './utils/parameter-helpers';
+
+const paramWrapper = Symbol('paramWrapper');
+
+type ParameterRegistry<T> = Record<string, T | T[]>;
 
 /**
  * Extended middleware with param metadata
@@ -26,8 +31,8 @@ type ParameterMiddleware<
   ContextT = DefaultContext,
   BodyT = unknown
 > = RouterMiddleware<StateT, ContextT, BodyT> & {
-  param?: string;
-  _originalFn?: RouterParameterMiddleware<StateT, ContextT, BodyT>;
+  param: string;
+  _originalFn: RouterParameterMiddleware<StateT, ContextT, BodyT>;
 };
 
 /**
@@ -47,10 +52,7 @@ export default class Layer<
   name: string | undefined;
   methods: string[];
   paramNames: Key[];
-  stack: Array<
-    | RouterMiddleware<StateT, ContextT, BodyT>
-    | ParameterMiddleware<StateT, ContextT, BodyT>
-  >;
+  stack: RouterMiddleware<StateT, ContextT, BodyT>[];
   path: string | RegExp;
   regexp!: RegExp;
 
@@ -99,6 +101,79 @@ export default class Layer<
     this.path = path;
     this.paramNames = [];
     this._configurePathMatching();
+  }
+
+  /** @internal */
+  isParamMiddleware(
+    middleware: RouterMiddleware<StateT, ContextT, BodyT>
+  ): middleware is ParameterMiddleware<StateT, ContextT, BodyT> {
+    const registered =
+      paramWrapper in middleware && middleware[paramWrapper] === middleware;
+    return registered;
+  }
+
+  /** @internal */
+  static clone<StateT, ContextT, BodyT>(
+    source: Layer<StateT, ContextT, BodyT>,
+    params: ParameterRegistry<
+      RouterParameterMiddleware<StateT, ContextT, BodyT>
+    > = {}
+  ): Layer<StateT, ContextT, BodyT> {
+    const prototype = Object.getPrototypeOf(source);
+    const cloned: typeof source = Object.create(prototype);
+    Object.assign(cloned, source);
+    if (!source.isParamMiddleware) {
+      cloned.param = Layer.prototype.param;
+      cloned._createParamMiddleware = Layer.prototype._createParamMiddleware;
+      const preserveOrder =
+        typeof cloned._insertParamMiddleware === 'function' &&
+        Layer._hasLegacyParamOrder(source, params);
+      if (!preserveOrder) {
+        cloned._insertParamMiddleware = Layer.prototype._insertParamMiddleware;
+      }
+    }
+    cloned.methods = [...source.methods];
+    cloned.paramNames = [...source.paramNames];
+    cloned.opts = { ...source.opts };
+    const isParam =
+      source.isParamMiddleware ?? Layer.prototype.isParamMiddleware;
+    cloned.stack = source.stack.map((middleware) => {
+      if (!isParam(middleware)) return middleware;
+      const wrapper = cloned._createParamMiddleware(
+        middleware.param,
+        middleware._originalFn
+      );
+      return wrapper;
+    });
+    return cloned;
+  }
+
+  private static _hasLegacyParamOrder<StateT, ContextT, BodyT>(
+    source: Layer<StateT, ContextT, BodyT>,
+    params: ParameterRegistry<
+      RouterParameterMiddleware<StateT, ContextT, BodyT>
+    >
+  ): boolean {
+    const positions = new Map<string, number>();
+    const declared = new Set(
+      source.paramNames
+        .filter((key) => key !== source._internalWildcard)
+        .map((key) => key.name)
+    );
+    for (const fn of source.stack) {
+      if (!('param' in fn)) continue;
+      const name = fn.param;
+      const marked = typeof name === 'string' && '_originalFn' in fn;
+      if (!marked) return false;
+      const registered = declared.has(name) && Object.hasOwn(params, name);
+      if (!registered) return false;
+      const handlers = normalizeParameterMiddleware(params[name]);
+      const index = positions.get(name) ?? 0;
+      if (handlers[index] !== fn._originalFn) return false;
+      positions.set(name, index + 1);
+    }
+    const hasRegisteredHandlers = positions.size > 0;
+    return hasRegisteredHandlers;
   }
 
   /**
@@ -236,13 +311,22 @@ export default class Layer<
     const parameterValues = this._inheritedParams(captures, existingParameters);
 
     for (const [captureIndex, capturedValue] of captures.entries()) {
-      const parameterDefinition = this.paramNames[captureIndex];
-      if (parameterDefinition === this._internalWildcard) continue;
+      const key = this.paramNames[captureIndex];
+      const hasCapture = key && key !== this._internalWildcard && capturedValue;
+      if (!hasCapture) continue;
 
-      if (parameterDefinition && capturedValue && capturedValue.length > 0) {
-        parameterValues[parameterDefinition.name] = isDecoded
-          ? capturedValue
-          : safeDecodeURIComponent(capturedValue);
+      const value = isDecoded
+        ? capturedValue
+        : safeDecodeURIComponent(capturedValue);
+      if (key.name === '__proto__') {
+        Object.defineProperty(parameterValues, key.name, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+      } else {
+        parameterValues[key.name] = value;
       }
     }
 
@@ -507,28 +591,23 @@ export default class Layer<
     parameterName: string,
     parameterHandler: RouterParameterMiddleware<StateT, ContextT, BodyT>
   ): Layer<StateT, ContextT, BodyT> {
-    const middlewareStack = this.stack;
-    const routeParameterNames = this.paramNames;
+    const parameterNamesList = this.paramNames
+      .filter((key) => key !== this._internalWildcard)
+      .map((parameterDefinition) => parameterDefinition.name);
+
+    const parameterPosition = parameterNamesList.indexOf(parameterName);
+    if (parameterPosition === -1) return this;
 
     const parameterMiddleware = this._createParamMiddleware(
       parameterName,
       parameterHandler
     );
-
-    const parameterNamesList = routeParameterNames
-      .filter((key) => key !== this._internalWildcard)
-      .map((parameterDefinition) => parameterDefinition.name);
-
-    const parameterPosition = parameterNamesList.indexOf(parameterName);
-
-    if (parameterPosition !== -1) {
-      this._insertParamMiddleware(
-        middlewareStack,
-        parameterMiddleware,
-        parameterNamesList,
-        parameterPosition
-      );
-    }
+    this._insertParamMiddleware(
+      this.stack,
+      parameterMiddleware,
+      parameterNamesList,
+      parameterPosition
+    );
 
     return this;
   }
@@ -541,13 +620,18 @@ export default class Layer<
     parameterName: string,
     parameterHandler: RouterParameterMiddleware<StateT, ContextT, BodyT>
   ): ParameterMiddleware<StateT, ContextT, BodyT> {
-    const middleware: ParameterMiddleware<StateT, ContextT, BodyT> = (
-      context,
-      next
+    const middleware = (
+      context: Parameters<RouterMiddleware<StateT, ContextT, BodyT>>[0],
+      next: Parameters<RouterMiddleware<StateT, ContextT, BodyT>>[1]
     ) => {
-      context._matchedParams ??= new WeakMap();
-
       const hasParameter = Object.hasOwn(context.params, parameterName);
+      const ignoredCapture = this.opts.ignoreCaptures && !hasParameter;
+      if (ignoredCapture) {
+        const downstream = next();
+        return downstream;
+      }
+
+      context._matchedParams ??= new WeakMap();
       const parameterValue = hasParameter
         ? context.params[parameterName]
         : undefined;
@@ -571,7 +655,7 @@ export default class Layer<
 
     middleware.param = parameterName;
     middleware._originalFn = parameterHandler;
-
+    middleware[paramWrapper] = middleware;
     return middleware;
   }
 
@@ -580,26 +664,21 @@ export default class Layer<
    * @private
    */
   private _insertParamMiddleware(
-    middlewareStack: Array<
-      | RouterMiddleware<StateT, ContextT, BodyT>
-      | ParameterMiddleware<StateT, ContextT, BodyT>
-    >,
+    middlewareStack: RouterMiddleware<StateT, ContextT, BodyT>[],
     parameterMiddleware: ParameterMiddleware<StateT, ContextT, BodyT>,
     parameterNamesList: string[],
     currentParameterPosition: number
   ): void {
     let isInserted = false;
+    const isParam = this.isParamMiddleware ?? Layer.prototype.isParamMiddleware;
 
     for (
       let stackIndex = 0;
       stackIndex < middlewareStack.length;
       stackIndex++
     ) {
-      const existingMiddleware = middlewareStack[
-        stackIndex
-      ] as ParameterMiddleware<StateT, ContextT, BodyT>;
-
-      if (!existingMiddleware.param) {
+      const existingMiddleware = middlewareStack[stackIndex];
+      if (!isParam(existingMiddleware)) {
         // Insert before first non-param middleware
         middlewareStack.splice(stackIndex, 0, parameterMiddleware);
         isInserted = true;
