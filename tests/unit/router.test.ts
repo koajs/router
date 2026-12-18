@@ -2200,6 +2200,56 @@ describe('Router#route()', () => {
 });
 
 describe('Router#url()', () => {
+  it('preserves wildcard string coercion with encoding disabled', () => {
+    const router = new Router({ prefix: '/api' });
+    router.get('files', '/files/*path', () => {});
+
+    assert.strictEqual(
+      router.url('files', { path: ['a', 'b'] }, { encode: false }),
+      '/api/files/a,b'
+    );
+    assert.strictEqual(
+      Router.url('/files/*path', { path: ['a', 'b'] }, { encode: false }),
+      '/files/a,b'
+    );
+  });
+
+  it('generates named route URLs with wildcard arrays', () => {
+    const router = new Router({ prefix: '/api' });
+    router.get('files', '/files/*path', () => {});
+
+    assert.strictEqual(
+      router.url('files', { path: ['a', 'b c'] }),
+      '/api/files/a/b%20c'
+    );
+  });
+
+  it('keeps trailing positional wildcard segments with or without URL options', () => {
+    const router = new Router();
+    const path = '/users/:id/files/*path';
+    const segments = ['a/b', 'two words'];
+    router.get('files', path, () => {});
+
+    assert.strictEqual(
+      router.url('files', 123, segments),
+      '/users/123/files/a%2Fb/two%20words'
+    );
+    assert.strictEqual(
+      Router.url(path, 123, segments, { query: { download: 1 } }),
+      '/users/123/files/a%2Fb/two%20words?download=1'
+    );
+  });
+
+  it('generates static URLs with wildcard arrays', () => {
+    assert.strictEqual(
+      Router.url('/users/:id/files/*path', {
+        id: 123,
+        path: ['a', 'b c']
+      }),
+      '/users/123/files/a/b%20c'
+    );
+  });
+
   it('generates URL for given route name', () => {
     const app = new Koa();
     const router = new Router();
