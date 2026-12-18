@@ -155,10 +155,7 @@ export default class Layer<
    */
   private _configurePathMatching(): void {
     if (this.opts.pathAsRegExp === true) {
-      this.regexp =
-        this.path instanceof RegExp
-          ? this.path
-          : new RegExp(this.path as string);
+      this.regexp = new RegExp(this.path);
 
       if (
         this.path instanceof RegExp &&
