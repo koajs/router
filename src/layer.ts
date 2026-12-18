@@ -230,10 +230,10 @@ export default class Layer<
   params(
     _path: string,
     captures: string[],
-    existingParameters: Record<string, string> = {},
+    existingParameters?: Record<string, string>,
     isDecoded = false
   ): Record<string, string> {
-    const parameterValues = { ...existingParameters };
+    const parameterValues = this._inheritedParams(captures, existingParameters);
 
     for (const [captureIndex, capturedValue] of captures.entries()) {
       const parameterDefinition = this.paramNames[captureIndex];
@@ -247,6 +247,22 @@ export default class Layer<
     }
 
     return parameterValues;
+  }
+
+  private _inheritedParams(
+    captures: string[],
+    existingParameters?: Record<string, string>
+  ): Record<string, string> {
+    const inherited = { ...existingParameters };
+    if (!existingParameters) return inherited;
+
+    captures.forEach((value, index) => {
+      if (value) return;
+      const key = this.paramNames[index];
+      const omitted = key && key !== this._internalWildcard;
+      if (omitted) delete inherited[key.name];
+    });
+    return inherited;
   }
 
   /**

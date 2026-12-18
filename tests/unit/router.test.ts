@@ -6077,27 +6077,27 @@ describe('guards are not skipped', () => {
     });
   });
 
-  describe('optional prefix parameters', () => {
-    function itemsRouter(prefix?: string) {
-      const router = new Router({ prefix });
-      router.use(async (ctx, next) => {
-        ctx.state.prefix = ctx.params;
-        await next();
-      });
-      router.get('/items/:item', (ctx) => {
-        const { prefix } = ctx.state;
-        const { item } = ctx.params;
-        ctx.body = { prefix, item };
-      });
-      return router;
-    }
+  function itemsRouter(prefix?: string) {
+    const router = new Router({ prefix });
+    router.use(async (ctx, next) => {
+      ctx.state.prefix = ctx.params;
+      await next();
+    });
+    router.get('/items/:item', (ctx) => {
+      const { prefix } = ctx.state;
+      const { item } = ctx.params;
+      ctx.body = { prefix, item };
+    });
+    return router;
+  }
 
+  describe('optional prefix parameters', () => {
     const omitted = {};
     const unversioned = { prefix: omitted, item: '7' };
+    const version = createParameterValidationMiddleware('version', /^v\d+$/);
 
     it('validates the version only when present', async ({ mock }) => {
       const router = itemsRouter('/api{/:version}');
-      const version = createParameterValidationMiddleware('version', /^v\d+$/);
       const validate = mock.fn(version);
       router.param('version', validate);
       const agent = client(router);
@@ -6109,6 +6109,22 @@ describe('guards are not skipped', () => {
       assert.strictEqual(validate.mock.callCount(), 1);
       await agent.get('/api/wrong/items/7').expect(400);
       assert.strictEqual(validate.mock.callCount(), 2);
+    });
+
+    it('skips a version captured only by the parent', async ({ mock }) => {
+      const child = itemsRouter('/api{/:version}');
+      const validate = mock.fn(version);
+      child.param('version', validate);
+      const parent = new Router();
+      parent.use('/:service/:version', async (_ctx, next) => {
+        await next();
+      });
+      parent.use(child.routes());
+
+      const agent = client(parent);
+      const prefix = { service: 'api' };
+      await agent.get('/api/items/7').expect(200, { prefix, item: '7' });
+      assert.strictEqual(validate.mock.callCount(), 0);
     });
 
     it('separates an optional mount parameter from a route with the same name', async () => {
