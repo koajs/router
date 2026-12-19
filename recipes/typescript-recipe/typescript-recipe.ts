@@ -97,8 +97,8 @@ router.use(...loggingMiddlewares);
 
 // ✅ Parameter middleware with type inference
 router.param('id', (value, ctx, next) => {
-  // value is inferred as string
-  if (!/^\d+$/.test(value)) {
+  const validId = value !== undefined && /^\d+$/.test(value);
+  if (!validId) {
     ctx.throw(400, 'Invalid ID format');
   }
   return next();

@@ -84,6 +84,7 @@ export class RouterEventEmitter<
 
 export { compile as compilePath, parse as parsePath } from 'path-to-regexp';
 export const debug = debugModule(DEBUG_NAMESPACE);
+const parameterWrapper = Symbol.for('@koa/router/param');
 
 export function getAllHttpMethods(): string[] {
   return METHODS.map((method) => method.toLowerCase());
@@ -374,12 +375,12 @@ export function createParamMiddleware<StateT, ContextT>(
   handler: RouterParameterMiddleware<StateT, ContextT>
 ): LayerMiddleware<StateT, ContextT> {
   const middleware: LayerMiddleware<StateT, ContextT> = (context, next) => {
-    if (!Object.hasOwn(context.params, name)) return next();
-
-    const value = context.params[name];
+    const present = Object.hasOwn(context.params, name);
+    const value = present ? context.params[name] : undefined;
     context._matchedParams ??= new WeakMap();
     const matched =
-      context._matchedParams.get(handler) ?? new Map<string, string>();
+      context._matchedParams.get(handler) ??
+      new Map<string, string | undefined>();
     const alreadyMatched = matched.has(name) && matched.get(name) === value;
     if (alreadyMatched) return next();
 
@@ -387,7 +388,26 @@ export function createParamMiddleware<StateT, ContextT>(
     context._matchedParams.set(handler, matched);
     return handler(value, context, next);
   };
+  Object.defineProperty(middleware, parameterWrapper, { value: true });
   return Object.assign(middleware, { param: name, _originalFn: handler });
+}
+
+export function refreshParameterMiddleware<StateT, ContextT>(
+  layer: Layer<StateT, ContextT>,
+  params: Record<string, ParameterHandlers<StateT, ContextT>>
+): void {
+  const pending = Object.assign({}, params);
+  const previous = layer.stack;
+  layer.stack = previous.filter((fn) => !(parameterWrapper in fn));
+  for (const handler of previous) {
+    if (!(parameterWrapper in handler)) continue;
+    const { param, _originalFn } = handler;
+    const registered = param && _originalFn;
+    if (!registered) continue;
+    layer.param(param, _originalFn);
+    delete pending[param];
+  }
+  applyParameterMiddleware(layer, pending);
 }
 
 export function applyParameterMiddleware<StateT, ContextT>(

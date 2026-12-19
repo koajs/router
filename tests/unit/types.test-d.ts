@@ -192,9 +192,8 @@ methodRouter.param('id', (value, ctx, next) => {
   type ParamCtx = typeof ctx;
   true as Assert<IsAny<ParamValue> extends false ? true : false>;
   true as Assert<IsAny<ParamCtx> extends false ? true : false>;
-  // value should be string
-  const id: string = value;
-  id;
+  const ids: ParamValue[] = ['42', undefined];
+  ids.includes(value);
   return next();
 });
 

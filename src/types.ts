@@ -60,7 +60,7 @@ export type UrlOptions = CompileOptions &
 
 export type ValidationArguments =
   | [context: { params?: RouteParams }, next: Next]
-  | [value: string, context: unknown, next: Next];
+  | [value: string | undefined, context: unknown, next: Next];
 
 export type ParameterValidationOptions = {
   /** Defaults to 400. */
@@ -114,7 +114,7 @@ export type RoutingContext<StateT, ContextT> = ParameterizedContext<
   newRouterPath?: string;
   _matchedRoute?: RoutePath;
   _matchedRouteName?: RouteName;
-  _matchedParams?: WeakMap<object, Map<string, string>>;
+  _matchedParams?: WeakMap<object, Map<string, string | undefined>>;
 };
 
 /** Context passed to middleware after a route matches. */
@@ -136,7 +136,7 @@ export type RouterParameterMiddleware<
   StateT = DefaultState,
   ContextT = DefaultContext
 > = (
-  value: string,
+  value: string | undefined,
   context: RouterContext<StateT, ContextT>,
   next: Next
 ) => unknown;

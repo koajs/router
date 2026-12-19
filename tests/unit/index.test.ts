@@ -30,6 +30,28 @@ describe('Module Exports (CJS/ESM)', () => {
     }
   });
 
+  it('removes prefix validators when mounting an ESM router in CommonJS', () => {
+    const code = `
+      import Parent from ${JSON.stringify(pathToFileURL(cjsPath).href)};
+      import Child from ${JSON.stringify(pathToFileURL(esmPath).href)};
+      const child = new Child().get('/items', ctx => { ctx.body = 'items'; });
+      const parent = new Parent({ prefix: '/:version' });
+      parent.param('version', () => { throw new Error('Removed parameter'); });
+      parent.use(child.routes()).prefix('/v2');
+      const ctx = { path: '/v2/items', method: 'GET', request: {} };
+      await parent.routes()(ctx, () => {});
+      console.log(ctx.body);
+    `;
+    const result = execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', code],
+      {
+        encoding: 'utf-8'
+      }
+    );
+    assert.strictEqual(result.trim(), 'items');
+  });
+
   describe('CommonJS exports', () => {
     it('should allow `const Router = require("@koa/router")`', () => {
       const code = `
