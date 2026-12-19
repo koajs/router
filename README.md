@@ -1258,11 +1258,74 @@ describe('Router', () => {
 
 v16 requires Node.js 22 or later.
 
-TypeScript now types the first argument of [`router.param()`](#routerparam) handlers as `string | undefined`. As in v15, the handler receives `undefined` when a request omits an optional parameter.
+#### Route handlers
 
-Move per-route state and context type arguments to `new Router<State, Context>()`. Replace the third response body type argument with `satisfies` on the response value. Use `RouterOptions` and `Router` in place of `RouterOptionsWithMethods` and `RouterWithMethods`.
+Move shared state and context types from the route method to the router constructor.
+Keep `userId` optional if some routes run before the user signs in.
+Use `satisfies` to check the response where you assign it.
 
-Remove `@types/@koa__router` if installed and import the bundled types directly from `@koa/router`. See [TypeScript Support](#typescript-support).
+**v15**
+
+```typescript
+import Router from '@koa/router';
+
+type State = { userId?: string };
+type Context = { requestId: string };
+type Profile = { userId: string; requestId: string };
+
+const router = new Router();
+
+router.get<State, Context, Profile>('/profile', (ctx) => {
+  const { userId } = ctx.state;
+  if (!userId) return ctx.throw(401);
+  ctx.body = { userId, requestId: ctx.requestId };
+});
+```
+
+**v16**
+
+```typescript
+import Router from '@koa/router';
+
+type State = { userId?: string };
+type Context = { requestId: string };
+type Profile = { userId: string; requestId: string };
+
+const router = new Router<State, Context>();
+
+router.get('/profile', (ctx) => {
+  const { userId } = ctx.state;
+  if (!userId) return ctx.throw(401);
+  ctx.body = { userId, requestId: ctx.requestId } satisfies Profile;
+});
+```
+
+#### Optional parameters
+
+For `/users{/:id}`, [`router.param()`](#routerparam) receives `undefined` on
+`/users` and `'42'` on `/users/42` in both versions. In v16, TypeScript infers
+`string | undefined`. This handler allows an omitted ID and rejects nonnumeric IDs.
+
+```diff
+-router.param('id', (id: string, ctx, next) => {
+-  if (id && !/^\d+$/.test(id)) ctx.throw(400);
++router.param('id', (id, ctx, next) => {
++  if (id === undefined) return next();
++  if (!/^\d+$/.test(id)) ctx.throw(400);
+   return next();
+ });
+```
+
+#### Type imports
+
+Remove any separate type package for `@koa/router` and import its
+[bundled types](#available-types) directly from `@koa/router`.
+
+| Usage               | v15                                        | v16                      |
+| ------------------- | ------------------------------------------ | ------------------------ |
+| Router options      | `RouterOptionsWithMethods<'GET'>`          | `RouterOptions`          |
+| Router instance     | `RouterWithMethods<'GET', State, Context>` | `Router<State, Context>` |
+| `not-found` handler | `RouterMiddleware`                         | `RouterEventHandler`     |
 
 ## Contributing
 

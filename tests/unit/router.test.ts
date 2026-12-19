@@ -4481,12 +4481,14 @@ describe('Static Router#url()', () => {
     assert.strictEqual(url, '/users/3/items/7?page=2');
   });
 
-  it('preserves a required parameter supplied by an earlier optional group', () => {
+  it('binds positional values in required parameter order when an optional name repeats', () => {
     const path = '/api{/:id}/:kind/:id';
     const router = new Router().get('item', path, () => {});
     const expected = '/api/7/book/7';
-    assert.strictEqual(Router.url(path, '7', 'book'), expected);
-    assert.strictEqual(router.url('item', ['7', 'book']), expected);
+    assert.strictEqual(Router.url(path, 'book', '7'), expected);
+    assert.strictEqual(router.url('item', 'book', '7'), expected);
+    assert.strictEqual(router.url('item', ['book', '7']), expected);
+    assert.strictEqual(Router.url(path, '7', 'book'), '/api/book/7/book');
     assert.strictEqual(Router.url(path, '7', 'book', '8'), '/api/8/book/8');
     assert.strictEqual(router.url('item', { id: '7', kind: 'book' }), expected);
   });

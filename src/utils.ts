@@ -494,22 +494,14 @@ function getPositionalUrlParameters(
   const required = tokens.filter((token) => 'name' in token);
   const params = getPositionalValues(required, values, options);
   const hasGroups = tokens.some((token) => token.type === 'group');
-  if (!hasGroups) return { keys: required, params };
+  // Preserve v15 argument order even when an optional group repeats a name.
+  const matchesRequired =
+    required.length > 0 && params.length === required.length;
+  if (!hasGroups || matchesRequired) return { keys: required, params };
 
   const keys = getUrlKeys(tokens);
-  const matchesCount = required.length > 0 && params.length === required.length;
-  if (matchesCount && missesRequiredKey(keys, params, required)) {
-    return { keys: required, params };
-  }
-
   const allParams = getPositionalValues(keys, values, options);
   return { keys, params: allParams };
-}
-
-function missesRequiredKey(keys: Key[], params: unknown[], required: Key[]) {
-  const supplied = keys.filter((_, index) => params[index] !== undefined);
-  const names = new Set(supplied.map((key) => key.name));
-  return required.some((key) => !names.has(key.name));
 }
 
 function getPositionalValues(
