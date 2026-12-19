@@ -13,6 +13,9 @@ import config from './index.json';
 const projectRoot =
   typeof __dirname !== 'undefined' ? join(__dirname, '../..') : process.cwd();
 
+const REQUESTS_PER_SECOND =
+  /^[ \t]*Requests\/sec:[ \t]+(\d+(?:\.\d+)?)[ \t]*\r?$/m;
+
 const factor = process.argv[2] || '10';
 const useMiddleware = process.argv[3] === 'true';
 const port = process.env.PORT || '3000';
@@ -62,51 +65,6 @@ async function runBenchmark(): Promise<void> {
 
     const wrkPath = process.env.WRK_PATH || 'wrk';
 
-    const { execSync } = await import('node:child_process');
-    const isWindows = process.platform === 'win32';
-
-    try {
-      if (isWindows) {
-        try {
-          execSync(`where ${wrkPath}`, { stdio: 'ignore' });
-        } catch {
-          try {
-            execSync(`wsl which ${wrkPath}`, { stdio: 'ignore' });
-          } catch {
-            throw new Error('wrk not found');
-          }
-        }
-      } else {
-        execSync(`which ${wrkPath}`, { stdio: 'ignore' });
-      }
-    } catch {
-      console.error(`\nError: '${wrkPath}' command not found.`);
-      console.error('Please install wrk:');
-      if (isWindows) {
-        console.error('  Windows options:');
-        console.error('    1. Use WSL (Windows Subsystem for Linux):');
-        console.error('       - Install WSL: wsl --install');
-        console.error('       - Then in WSL: sudo apt-get install wrk');
-        console.error('    2. Use alternative tools that work on Windows:');
-        console.error('       - autocannon: npm install -g autocannon');
-        console.error(
-          '       - Apache Bench (ab): Install via Apache HTTP Server'
-        );
-        console.error(
-          '    3. Set WRK_PATH to point to wrk executable in WSL or alternative tool'
-        );
-      } else {
-        console.error('  macOS: brew install wrk');
-        console.error(
-          '  Linux: sudo apt-get install wrk (or use your package manager)'
-        );
-      }
-      console.error(
-        '  Or set WRK_PATH environment variable to point to wrk executable\n'
-      );
-      process.exit(1);
-    }
-
     const wrkProcess = spawn(
       wrkPath,
       [
@@ -119,7 +77,7 @@ async function runBenchmark(): Promise<void> {
         String(config.wrk.threads)
       ],
       {
-        stdio: 'pipe'
+        stdio: ['ignore', 'pipe', 'inherit']
       }
     );
 
@@ -128,33 +86,37 @@ async function runBenchmark(): Promise<void> {
       wrkOutput += data.toString();
     });
 
-    wrkProcess.stderr?.on('data', () => {});
-
     await new Promise<void>((resolve, reject) => {
-      wrkProcess.on('close', (code) => {
-        if (code === 0) {
-          const match = wrkOutput.match(/Requests\/sec:\s+([\d.]+)/);
-          if (match) {
-            console.log(`  ${match[1]}`);
-          } else {
-            console.log('  Unable to parse requests/sec');
-          }
-          resolve();
+      wrkProcess.once('error', (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') {
+          reject(
+            new Error(
+              `Could not start ${wrkPath}. Install wrk or set WRK_PATH to its executable.`,
+              { cause: error }
+            )
+          );
         } else {
-          reject(new Error(`wrk exited with code ${code}`));
+          reject(error);
         }
       });
+      wrkProcess.once('close', (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new Error(`wrk exited with ${signal || 'code ' + code}`));
+      });
     });
-  } catch (error) {
-    console.error('Error running benchmark:', error);
-    process.exit(1);
+
+    const match = REQUESTS_PER_SECOND.exec(wrkOutput);
+    const rate = Number(match?.[1]);
+    if (!match || !Number.isFinite(rate) || rate <= 0) {
+      throw new Error('Expected a positive Requests/sec measurement from wrk');
+    }
+    console.log(`  ${match[1]}`);
   } finally {
     serverProcess.kill();
-    await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
 
 runBenchmark().catch((error) => {
-  console.error('Fatal error:', error);
-  process.exit(1);
+  console.error('Error running benchmark:', error);
+  process.exitCode = 1;
 });
