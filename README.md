@@ -120,6 +120,7 @@ router.get('/users/:id', (ctx) => {
 
 ```typescript
 router.param('id', (value, ctx, next) => {
+  if (value === undefined) return next();
   if (!/^\d+$/.test(value)) ctx.throw(400, 'Invalid ID format');
   return next();
 });
@@ -620,6 +621,8 @@ router.use((ctx, next) => {
 
 Run middleware for named route parameters.
 
+For `/users{/:id}`, the `id` handler receives `'42'` for `/users/42` and `undefined` for `/users`. The handler decides whether to call `next()` or reject the request.
+
 **Signature:**
 
 ```typescript
@@ -630,6 +633,7 @@ router.param(param: string, middleware: RouterParameterMiddleware): Router
 
 ```typescript
 router.param('user', async (id, ctx, next) => {
+  if (id === undefined) return ctx.throw(404, 'User not found');
   ctx.state.user = await User.findById(id);
   if (!ctx.state.user) {
     ctx.throw(404, 'User not found');
@@ -671,7 +675,7 @@ router
 
 **Multiple param handlers:**
 
-You can register multiple param handlers for the same parameter. All handlers will be called in order, and each handler is executed exactly once per request (even if multiple routes match):
+Handlers run in registration order. Call `next()` to continue to the next handler. If multiple routes match, the router skips a handler when its value for that parameter hasn't changed during the request.
 
 ```javascript
 router
@@ -1249,6 +1253,12 @@ describe('Router', () => {
 ```
 
 ## Migration Guides
+
+### From v15 to v16
+
+v16 requires Node.js 22 or later.
+
+TypeScript now types the first argument of [`router.param()`](#routerparam) handlers as `string | undefined`. As in v15, the handler receives `undefined` when a request omits an optional parameter.
 
 Move per-route state and context type arguments to `new Router<State, Context>()`. Replace the third response body type argument with `satisfies` on the response value. Use `RouterOptions` and `Router` in place of `RouterOptionsWithMethods` and `RouterWithMethods`.
 

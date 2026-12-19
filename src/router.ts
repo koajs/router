@@ -35,6 +35,7 @@ import {
   matchesLayerHost,
   methodError,
   normalizeParameterMiddleware,
+  refreshParameterMiddleware,
   resolveEvent,
   RouterEventEmitter
 } from './utils';
@@ -242,6 +243,8 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
     const previous = this.opts.prefix;
     const prefix = prefixPath.replace(TRAILING_SLASH, '');
     const captureParams = hasPathParameters(prefix, this.opts);
+    const refreshParams =
+      captureParams || hasPathParameters(previous, this.opts);
     this.opts.prefix = prefix;
 
     for (const layer of this.stack) {
@@ -250,6 +253,7 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
       layer.setPrefix(prefix);
       const capturePrefix = isMiddleware && captureParams;
       if (capturePrefix) layer.opts.ignoreCaptures = false;
+      if (refreshParams) refreshParameterMiddleware(layer, this.params);
     }
     return this;
   }
@@ -732,7 +736,9 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
     parameter: string,
     middleware: RouterParameterMiddleware<StateT, ContextT>
   ): Router<StateT, ContextT> {
-    const handlers = normalizeParameterMiddleware(this.params[parameter]);
+    const registered = Object.hasOwn(this.params, parameter);
+    const existing = registered ? this.params[parameter] : undefined;
+    const handlers = normalizeParameterMiddleware(existing);
     handlers.push(middleware);
     this.params[parameter] = handlers;
 
