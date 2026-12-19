@@ -1,221 +1,193 @@
 name: Release
 
-# Publishes to npm with trusted publishing (OIDC), so no npm token is stored.
-# Release 15.x from v15 and other majors from the default branch.
-# Bump package.json and package-lock.json, then push a matching tag:
-#   git tag v15.8.0 <merge-sha> && git push origin v15.8.0
-# If GitHub release creation fails, use Re-run failed jobs.
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing tag to publish (e.g. v15.8.0)
-        required: true
-        type: string
+    tags: ['v*.*.*']
 
 permissions: {}
 
 concurrency:
   group: release
   queue: max
-  cancel-in-progress: false
 
 jobs:
-  build:
-    name: Validate and build
+  pack:
+    if: github.event.created && github.repository == 'koajs/router'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     outputs:
-      commit: ${{ steps.check-tag.outputs.commit }}
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      dist-tag: ${{ steps.version.outputs.dist-tag }}
+      integrity: ${{ steps.pack.outputs.integrity }}
     steps:
-      - name: Checkout tag
-        timeout-minutes: 5
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Setup Node.js
-        timeout-minutes: 5
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Verify release tag and commit
+        id: version
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          branch=master
+          if [[ "$GITHUB_REF_NAME" == v15.* ]]; then branch=v15; fi
+          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch"
+          version=$(jq -er 'select(.name == "@koa/router") | .version' package.json)
+          previous=$(git show HEAD^:package.json | jq -er .version)
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$version" != "$previous"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)\.[0-9]+)?$ ]]; then
+            echo "::error::Expected a stable, alpha or beta version."
+            exit 1
+          fi
+          echo "dist-tag=${BASH_REMATCH[2]:-latest}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           package-manager-cache: false
-
-      - name: Check tag matches package.json and is on the release branch
-        id: check-tag
-        timeout-minutes: 1
+      - run: npm install --global npm@12.2.2
+      - run: npm ci --ignore-scripts
+      - run: npm run lint:ci
+      - run: npm run build
+      - run: npm run ts:check
+      - run: npm run test:all
+      - run: git diff --exit-code
+      - name: Pack and check package contents
+        id: pack
         run: |
-          version="$(node -p "require('./package.json').version")"
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::Tag $TAG does not match package.json version $version" >&2
-            exit 1
-          fi
-          case "$TAG" in
-            v15.*) branch=v15 ;;
-            *) branch="$DEFAULT_BRANCH" ;;
-          esac
-          if ! git merge-base --is-ancestor HEAD "refs/remotes/origin/$branch"; then
-            echo "::error::$TAG is not on $branch" >&2
-            exit 1
-          fi
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Install dependencies
-        timeout-minutes: 5
-        run: |
-          npm install --global npm@12.2.2
-          npm ci
-
-      - name: Lint
-        timeout-minutes: 5
-        run: |
-          if node -e "process.exitCode = Number(!require('./package.json').scripts?.['lint:ci'])"; then
-            npm run lint:ci
-          else
-            npm exec -- oxlint src test
-          fi
-
-      - name: Build
-        timeout-minutes: 5
-        run: npm run build
-
-      - name: Typecheck
-        timeout-minutes: 5
-        run: npm run ts:check
-
-      - name: Test
-        timeout-minutes: 10
-        run: |
-          npm run test:all
-          git diff --exit-code
-
-      - name: Upload checked build
-        timeout-minutes: 5
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          set -euo pipefail
+          npm pack --ignore-scripts --json > pack.json
+          integrity=$(jq -er '.[] | select(
+            [.files[].path] | sort == ["LICENSE","README.md","dist/index.d.mts","dist/index.d.ts","dist/index.js","dist/index.mjs","package.json"]
+          ) | .integrity' pack.json)
+          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-dist
-          path: dist/
+          name: npm-package
+          path: koa-router-*.tgz
           if-no-files-found: error
-          retention-days: 1
 
   publish:
-    name: Publish to npm
-    needs: build
-    runs-on: ubuntu-slim
-    timeout-minutes: 15
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env: &package
+      DIST_TAG: ${{ needs.pack.outputs.dist-tag }}
+      INTEGRITY: ${{ needs.pack.outputs.integrity }}
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Checkout tag
-        timeout-minutes: 5
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.build.outputs.commit }}
-          persist-credentials: false
-
-      - name: Setup Node.js
-        timeout-minutes: 5
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
+          registry-url: https://registry.npmjs.org
           package-manager-cache: false
-
-      - name: Download checked build
-        timeout-minutes: 5
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-dist
-          path: dist/
-
-      - name: Setup npm
-        timeout-minutes: 5
-        run: npm install --global npm@12.2.2
-
-      - name: Publish
-        timeout-minutes: 5
+          name: npm-package
+      - run: npm install --global npm@12.2.2
+      - name: Verify tarball
         run: |
-          node <<'NODE'
-          const { execFileSync } = require('node:child_process');
-          const { name, version } = require('./package.json');
-
-          function view(spec, field) {
-            const queryArguments = ['view', spec, field, '--json'];
-            try {
-              const output = execFileSync('npm', queryArguments, { encoding: 'utf8' });
-              if (output.trim() === '') return '';
-              const result = JSON.parse(output);
-              return result;
-            } catch (error) {
-              const response = JSON.parse(error.stdout || '{}');
-              if (response.error?.code === 'E404') return;
-              throw error;
-            }
-          }
-
-          function stableTag() {
-            const newer = view(`${name}@>${version}`, 'version');
-            if (!newer) return 'latest';
-            const major = version.split('.', 1)[0];
-            const distributionTag = `v${major}-latest`;
-            const current = view(name, `dist-tags.${distributionTag}`);
-            if (!current) return distributionTag;
-            const ahead = view(`${name}@${current} >=${version}`, 'version');
-            if (ahead) {
-              throw new Error(`${version} would move ${distributionTag} backward from ${current}`);
-            }
-            return distributionTag;
-          }
-
-          const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-          const publishedHead = view(`${name}@${version}`, 'gitHead');
-          const isPublished = publishedHead !== undefined;
-          if (isPublished) {
-            if (publishedHead !== head) {
-              throw new Error(`${name}@${version} is already published from a different or unknown commit`);
-            }
-            process.stdout.write(`${name}@${version} is already published from this commit; skipping\n`);
-          } else {
-            if (process.env.GITHUB_SHA !== head) {
-              throw new Error(`GITHUB_SHA ${process.env.GITHUB_SHA} differs from the checked-out commit ${head}; dispatch with the tag as the workflow ref`);
-            }
-            const precedence = version.split('+', 1)[0];
-            const isPrerelease = precedence.includes('-');
-            const distributionTag = isPrerelease ? 'next' : stableTag();
-            const publishArguments = ['publish', '--ignore-scripts', '--tag', distributionTag];
-            execFileSync('npm', publishArguments, { stdio: 'inherit' });
-          }
-          NODE
-
-  github-release:
-    name: Create GitHub release
-    needs: publish
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: Create release
-        timeout-minutes: 2
+          set -euo pipefail
+          printf '%s\n' 11.5.1 "$(npm --version)" | sort -VC
+          version="${GITHUB_REF_NAME#v}"
+          tarball="koa-router-$version.tgz"
+          digest=$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)
+          test "sha512-$digest" = "$INTEGRITY"
+      - &fetch-registry
+        name: Fetch current npm metadata
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists"
+          curl -fsS --retry 3 -H 'Cache-Control: no-cache' -o metadata.json https://registry.npmjs.org/@koa%2frouter
+      - &check-registry
+        name: Check release order and existing package integrity
+        id: registry
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          published=$(jq -er --arg v "$version" '.versions | objects | has($v) | tostring' metadata.json)
+          tagged=$(jq -er --arg tag "$DIST_TAG" '.["dist-tags"] | objects | .[$tag] // "unset"' metadata.json)
+          newest="$version"
+          if [[ "$tagged" != unset ]]; then
+            # Version sort is numeric for these same-channel stable, alpha.N and beta.N versions.
+            [[ "$tagged" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)\.[0-9]+)?$ ]] || exit 1
+            test "${BASH_REMATCH[2]:-latest}" = "$DIST_TAG"
+            newest=$(printf '%s\n' "$version" "$tagged" | sort -V | tail -1)
+          fi
+          if [[ "$published" == false ]]; then
+            if [[ "$GITHUB_JOB" != publish ]]; then
+              echo "::error::@koa/router@$version is missing from npm. Check the registry before retrying."
+              exit 1
+            fi
+            if [[ "$newest" != "$version" || "$tagged" == "$version" ]]; then
+              echo "::error::Refusing to move npm tag $DIST_TAG from $tagged to $version."
+              exit 1
+            fi
+            echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          prerelease=""
-          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$TAG" --verify-tag --generate-notes $prerelease
+          existing=$(jq -er --arg v "$version" '.versions[$v].dist.integrity' metadata.json)
+          if [[ "$existing" != "$INTEGRITY" ]]; then
+            echo "::error::@koa/router@$version on npm differs from the release tarball."
+            exit 1
+          fi
+          latest=false
+          if [[ "$newest" != "$version" ]]; then
+            jq -e --arg v "$tagged" '.versions | has($v)' metadata.json >/dev/null
+            echo "::notice::Verified @koa/router@$version. Leaving $DIST_TAG at $tagged."
+          elif [[ "$tagged" != "$version" ]]; then
+            echo "::error::Expected npm tag $DIST_TAG to point to $version. Found $tagged. Check npm before retrying."
+            exit 1
+          elif [[ "$DIST_TAG" == latest ]]; then
+            latest=true
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+      - &verify-tag
+        name: Verify the release tag still points to the packed commit
+        id: verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::error::$GITHUB_REF no longer points to $GITHUB_SHA."
+            exit 1
+          fi
+      - name: Publish verified tarball to npm with OIDC
+        if: steps.registry.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          npm publish "koa-router-${GITHUB_REF_NAME#v}.tgz" --ignore-scripts --access public --tag "$DIST_TAG"
+
+  github-release:
+    needs: [pack, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env: *package
+    permissions:
+      contents: write
+    steps:
+      - *fetch-registry
+      - *check-registry
+      - *verify-tag
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MARK_LATEST: ${{ steps.registry.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != false ]]; then
+              echo "::error::Review and publish the $GITHUB_REF_NAME draft on GitHub before rerunning this job."
+              exit 1
+            fi
+            echo "Release $GITHUB_REF_NAME already exists."
+            exit 0
+          fi
+          [[ "$MARK_LATEST" == true || "$MARK_LATEST" == false ]] || exit 1
+          args=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME" --latest="$MARK_LATEST")
+          if [[ "$DIST_TAG" != latest ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}"

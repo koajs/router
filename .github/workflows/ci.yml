@@ -38,6 +38,9 @@ jobs:
         run: npm run ts:check
       - name: Run test coverage
         run: npm run test:coverage
+      - name: Test release retries
+        if: matrix.node_version == '26'
+        run: bash tests/release.sh
 
   benchmarks:
     runs-on: ubuntu-latest

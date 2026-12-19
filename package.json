@@ -46,9 +46,9 @@
     "jsonwebtoken": "^9.0.3",
     "koa": "^3.2.1",
     "methods": "^1.1.2",
-    "np": "^12.1.1",
     "oxfmt": "^0.79.0",
     "oxlint": "^1.94.0",
+    "release-it": "21.1.3",
     "rimraf": "^6.1.3",
     "supertest": "^7.3.1",
     "ts-node": "^10.9.2",
@@ -124,9 +124,37 @@
     "prebuild": "rimraf dist",
     "build": "tsup",
     "prepublishOnly": "npm run build",
-    "release": "np --test-script test:all",
+    "release": "bash scripts/release.sh",
+    "release:dry": "bash scripts/release.sh --dry-run",
+    "release:patch": "bash scripts/release.sh patch",
+    "release:patch:dry": "bash scripts/release.sh patch --dry-run",
+    "release:minor": "bash scripts/release.sh minor",
+    "release:minor:dry": "bash scripts/release.sh minor --dry-run",
+    "release:major": "bash scripts/release.sh major",
+    "release:major:dry": "bash scripts/release.sh major --dry-run",
+    "release:alpha": "bash scripts/release.sh alpha",
+    "release:alpha:dry": "bash scripts/release.sh alpha --dry-run",
+    "release:beta": "bash scripts/release.sh beta",
+    "release:beta:dry": "bash scripts/release.sh beta --dry-run",
+    "release:tag": "bash scripts/release.sh tag",
+    "release:tag:dry": "bash scripts/release.sh tag --dry-run",
     "validate": "npm run lint:ci && npm run ts:check && npm run ts:check:test && npm run test:all",
     "prepare": "npm run setup",
     "setup": "node scripts/hooks.mts"
+  },
+  "release-it": {
+    "git": {
+      "requireBranch": "release/v*",
+      "requireUpstream": false,
+      "commitMessage": "chore(release): v${version}",
+      "tag": false,
+      "pushRepo": "origin",
+      "pushArgs": [
+        "--no-follow-tags"
+      ]
+    },
+    "npm": {
+      "publish": false
+    }
   }
 }

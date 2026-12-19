@@ -1299,6 +1299,11 @@ npm run build
 npm run ts:check
 ```
 
+### Releasing
+
+See the [release instructions](.github/RELEASING.md) for version previews,
+release PRs, npm publishing and recovery.
+
 ## Contributors
 
 | Name             |
