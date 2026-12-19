@@ -67,10 +67,10 @@ describe('Router', () => {
       .get('/first-nested-route', (ctx) => {
         ctx.body = { n: ctx.n };
       })
-      .get('/second-nested-route', (ctx, next) => {
+      .get('/second-nested-route', (_ctx, next) => {
         return next();
       })
-      .get('/third-nested-route', (ctx, next) => {
+      .get('/third-nested-route', (_ctx, next) => {
         return next();
       });
 
@@ -150,19 +150,19 @@ describe('Router', () => {
     const nestedRouter = new Router();
 
     nestedRouter
-      .get(/^\/\w$/i, (ctx, next) => {
+      .get(/^\/\w$/i, (_ctx, next) => {
         return next();
       })
-      .get('/first-nested-route', (ctx, next) => {
+      .get('/first-nested-route', (_ctx, next) => {
         return next();
       })
-      .get('/second-nested-route', (ctx, next) => {
+      .get('/second-nested-route', (_ctx, next) => {
         return next();
       });
 
     parentRouter.use(
       '/parent-route',
-      (ctx, next) => {
+      (_ctx, next) => {
         return next();
       },
       nestedRouter.routes()
@@ -1254,7 +1254,7 @@ describe('Router#[verb]()', () => {
 
   it('registers array of paths (gh-203)', () => {
     const router = new Router();
-    router.get(['/one', '/two'], (ctx, next) => {
+    router.get(['/one', '/two'], (_ctx, next) => {
       return next();
     });
     assert.strictEqual(router.stack.length, 2);
@@ -1672,7 +1672,7 @@ it('without path, does not set params.0 to the matched path - gh-247', async () 
   const app = new Koa();
   const router = new Router();
 
-  router.use((ctx, next) => {
+  router.use((_ctx, next) => {
     return next();
   });
 
@@ -1760,7 +1760,7 @@ it('middleware with "/" in path array does not match all routes (gh-46)', async 
   const router = new Router({ prefix: '/account' });
   let middlewareCalled = false;
 
-  router.use(['/signout', '/', '/update'], async (ctx, next) => {
+  router.use(['/signout', '/', '/update'], async (_ctx, next) => {
     middlewareCalled = true;
     await next();
   });
@@ -1813,7 +1813,7 @@ it('nested router middleware does not affect unrelated routes (gh-90)', async ()
   let checkAuthCalled = false;
 
   const ajaxRouter = new Router({ prefix: '/a' });
-  ajaxRouter.use(async (ctx, next) => {
+  ajaxRouter.use(async (_ctx, next) => {
     checkAuthCalled = true;
     await next();
   });
@@ -2674,17 +2674,17 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id: string, ctx, next) => {
         calls.push('param1');
         ctx.state.param1 = true;
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id: string, ctx, next) => {
         calls.push('param2');
         ctx.state.param2 = true;
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id: string, ctx, next) => {
         calls.push('param3');
         ctx.state.param3 = true;
         return next();
@@ -2716,15 +2716,15 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id: string, _ctx, next) => {
         calls.push('param1');
         return next();
       })
-      .get('/:id', (ctx, next) => {
+      .get('/:id', (_ctx, next) => {
         calls.push('get1');
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id: string, _ctx, next) => {
         calls.push('param2');
         return next();
       })
@@ -2735,9 +2735,7 @@ describe('Router#param()', () => {
 
     app.use(router.routes());
 
-    const res = await request(http.createServer(app.callback()))
-      .get('/test')
-      .expect(200);
+    await request(http.createServer(app.callback())).get('/test').expect(200);
 
     assert.deepStrictEqual(calls, ['param1', 'param2', 'get1', 'get2']);
     assert.strictEqual(
@@ -2758,11 +2756,11 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .use('/:id', (ctx, next) => {
+      .use('/:id', (_ctx, next) => {
         calls.push('use1');
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id: string, _ctx, next) => {
         calls.push('param1');
         return next();
       })
@@ -2773,9 +2771,7 @@ describe('Router#param()', () => {
 
     app.use(router.routes());
 
-    const res = await request(http.createServer(app.callback()))
-      .get('/test')
-      .expect(200);
+    await request(http.createServer(app.callback())).get('/test').expect(200);
 
     assert.strictEqual(
       calls.filter((c) => c === 'param1').length,
@@ -2803,7 +2799,7 @@ describe('Router#param()', () => {
           ctx.state.id = id;
           return next();
         })
-        .use('/:id', (ctx, next) => next())
+        .use('/:id', (_ctx, next) => next())
         .get('/groups/:id', (ctx) => {
           ctx.body = ctx.state.id;
         });
@@ -2813,14 +2809,14 @@ describe('Router#param()', () => {
     }
 
     const sharedCalls: string[] = [];
-    const sharedHandler: RouterParameterMiddleware = (value, ctx, next) => {
+    const sharedHandler: RouterParameterMiddleware = (value, _ctx, next) => {
       sharedCalls.push(value);
       return next();
     };
     router
       .param('first', sharedHandler)
       .param('second', sharedHandler)
-      .use('/shared/:first/:second', (ctx, next) => next())
+      .use('/shared/:first/:second', (_ctx, next) => next())
       .get('/shared/:first/:second', (ctx) => {
         ctx.status = 200;
       });
@@ -2871,7 +2867,7 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     const firstParamHandler: RouterParameterMiddleware = (
-      id: string,
+      _id: string,
       ctx,
       next
     ) => {
@@ -2881,7 +2877,7 @@ describe('Router#param()', () => {
     };
     router.params['id'] = firstParamHandler;
 
-    router.param('id', (id: string, ctx, next) => {
+    router.param('id', (_id: string, ctx, next) => {
       calls.push('param2');
       ctx.state.param2 = true;
       return next();
@@ -2911,12 +2907,12 @@ describe('Router#param()', () => {
     const router = new Router();
     const callOrder: string[] = [];
 
-    router.param('id', (id: string, ctx, next) => {
+    router.param('id', (id: string, _ctx, next) => {
       callOrder.push(`param-id:${id}`);
       return next();
     });
 
-    router.param('subId', (subId: string, ctx, next) => {
+    router.param('subId', (subId: string, _ctx, next) => {
       callOrder.push(`param-subId:${subId}`);
       return next();
     });
@@ -2944,17 +2940,17 @@ describe('Router#param()', () => {
     const router = new Router();
     const callOrder: string[] = [];
 
-    router.param('c', (val: string, ctx, next) => {
+    router.param('c', (val: string, _ctx, next) => {
       callOrder.push(`c:${val}`);
       return next();
     });
 
-    router.param('a', (val: string, ctx, next) => {
+    router.param('a', (val: string, _ctx, next) => {
       callOrder.push(`a:${val}`);
       return next();
     });
 
-    router.param('b', (val: string, ctx, next) => {
+    router.param('b', (val: string, _ctx, next) => {
       callOrder.push(`b:${val}`);
       return next();
     });
@@ -3078,11 +3074,11 @@ describe('router.routes()', () => {
     let middlewareCount = 0;
 
     router.use(
-      (ctx, next) => {
+      (_ctx, next) => {
         middlewareCount++;
         return next();
       },
-      ((ctx, next) => {
+      ((_ctx, next) => {
         middlewareCount++;
         return next();
       }) as RouterMiddleware
@@ -3792,7 +3788,7 @@ describe('Router#prefix', () => {
       const app = new Koa();
       const router = new Router();
 
-      router.use((ctx, next) => {
+      router.use((_ctx, next) => {
         return next();
       });
 
@@ -4813,7 +4809,7 @@ describe('RouterOptions: methods', () => {
       .expect(200);
     assert.strictEqual(res1.body.method, 'GET');
 
-    const res2 = await request(http.createServer(app.callback()))
+    await request(http.createServer(app.callback()))
       .purge('/nonexistent')
       .expect(501);
   });
@@ -5305,13 +5301,13 @@ describe('RouterOptions: strict (comprehensive)', () => {
           ctx.body = 'Users';
         });
 
-        router.on('not-found', async (ctx, next) => {
+        router.on('not-found', async (_ctx, next) => {
           order.push(1);
           await next();
           order.push(4);
         });
 
-        router.on('not-found', async (ctx, next) => {
+        router.on('not-found', async (_ctx, next) => {
           order.push(2);
           await next();
           order.push(3);
@@ -5333,7 +5329,7 @@ describe('RouterOptions: strict (comprehensive)', () => {
         const app = new Koa();
         const router = new Router();
 
-        router.on('not-found', async (ctx, next) => {
+        router.on('not-found', async (_ctx, next) => {
           await next();
         });
 
@@ -5547,7 +5543,7 @@ describe('guards are not skipped', () => {
         seen.push(String(value));
         return next();
       });
-      router.use((ctx, next) => {
+      router.use((_ctx, next) => {
         seen.push('guard');
         return next();
       });

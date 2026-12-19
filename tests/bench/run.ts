@@ -2,8 +2,8 @@
  * Benchmark runner script
  *
  * Runs a single benchmark test with specified factor and middleware usage.
- * Usage: node --require ts-node/register tests/bench/run.ts <factor> <useMiddleware>
- * Example: node --require ts-node/register tests/bench/run.ts 10 false
+ * Usage: npm run bench -- <factor> <useMiddleware>
+ * Example: npm run bench -- 10 false
  */
 
 import { spawn } from 'node:child_process';
@@ -20,11 +20,10 @@ const host = `http://localhost:${port}`;
 
 const serverProcess = spawn(
   'node',
-  ['--require', 'ts-node/register', 'tests/bench/server.ts'],
+  ['--require', 'ts-node/register/transpile-only', 'tests/bench/server.ts'],
   {
     env: {
       ...process.env,
-      TS_NODE_PROJECT: 'tsconfig.bench.json',
       FACTOR: factor,
       USE_MIDDLEWARE: String(useMiddleware),
       PORT: port
