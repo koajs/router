@@ -557,7 +557,7 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
    * @private
    */
   register(
-    path: RoutePath | string[],
+    path: RoutePath | RoutePath[],
     methods: string[],
     middleware:
       | RouterMiddleware<StateT, ContextT>

@@ -172,7 +172,7 @@ export type RouterEventHandler<
 
 export type RouteArguments<StateT, ContextT> =
   | [
-      path: RoutePath | string[],
+      path: RoutePath | RoutePath[],
       ...middleware: RouterMiddleware<StateT, ContextT>[]
     ]
   | [
