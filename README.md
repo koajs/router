@@ -79,110 +79,62 @@ router.use((ctx, next) => {
 });
 ```
 
-### Explicit Types (Optional)
+### State and context
 
-For cases where you need explicit types:
-
-```typescript
-import Router, { RouterContext } from '@koa/router';
-import type { Next } from 'koa';
-
-router.get('/:id', (ctx: RouterContext, next: Next) => {
-  const id = ctx.params.id;
-  ctx.body = { id };
-});
-```
-
-### Generic Types
-
-The router supports generic type parameters for full type safety with custom state and context types:
+Set state and context once on the router. TypeScript infers both in each handler.
 
 ```typescript
-import Router, { RouterContext } from '@koa/router';
-import type { Next } from 'koa';
+import Router from '@koa/router';
 
-// Define your application state
 interface AppState {
-  user?: {
-    id: string;
-    email: string;
-  };
+  user?: { id: string; email: string };
 }
 
-// Define your custom context
 interface AppContext {
   requestId: string;
 }
 
-// Create router with generics
 const router = new Router<AppState, AppContext>();
 
-// Type-safe route handlers
-router.get(
-  '/profile',
-  (ctx: RouterContext<AppState, AppContext>, next: Next) => {
-    // ctx.state.user is fully typed
-    if (ctx.state.user) {
-      ctx.body = {
-        user: ctx.state.user,
-        requestId: ctx.requestId // Custom context property
-      };
-    }
-  }
-);
+router.get('/profile', (ctx) => {
+  const { user } = ctx.state;
+  if (!user) return ctx.throw(401);
+
+  ctx.body = { user, requestId: ctx.requestId };
+});
 ```
 
-### Extending Types in Route Handlers
+### Response bodies
 
-HTTP methods support generic type parameters to extend state and context types:
+Use `satisfies` to check a response where you construct it.
 
 ```typescript
-interface UserState {
-  user: { id: string; name: string };
-}
+type UserResponse = { id: string };
 
-interface UserContext {
-  permissions: string[];
-}
-
-// Extend types for specific routes
-router.get<UserState, UserContext>(
-  '/users/:id',
-  async (ctx: RouterContext<UserState, UserContext>) => {
-    // ctx.state.user is fully typed
-    // ctx.permissions is fully typed
-    ctx.body = {
-      user: ctx.state.user,
-      permissions: ctx.permissions
-    };
-  }
-);
+router.get('/users/:id', (ctx) => {
+  ctx.body = { id: ctx.params.id } satisfies UserResponse;
+});
 ```
 
-### Parameter Middleware Types
+### Parameter middleware
 
 ```typescript
-import type { RouterParameterMiddleware } from '@koa/router';
-import type { Next } from 'koa';
-
-// Type-safe parameter middleware
-router.param('id', ((value: string, ctx: RouterContext, next: Next) => {
-  if (!/^\d+$/.test(value)) {
-    ctx.throw(400, 'Invalid ID format');
-  }
+router.param('id', (value, ctx, next) => {
+  if (!/^\d+$/.test(value)) ctx.throw(400, 'Invalid ID format');
   return next();
-}) as RouterParameterMiddleware);
+});
 ```
 
 ### Available Types
 
 ```typescript
-import {
+import type {
   Router,
   RouterContext,
   RouterOptions,
   RouterMiddleware,
   RouterParameterMiddleware,
+  RouterEventHandler,
   AllowedMethodsOptions,
   UrlOptions,
   HttpMethod,
@@ -190,38 +142,16 @@ import {
   LayerOptions,
   Layer,
   RouterEvent,
-  RouterEventSelector,
-  RouterEvents
+  RouterEventSelector
 } from '@koa/router';
-import type { Next } from 'koa';
 
-// Router with generics
 type MyRouter = Router<AppState, AppContext>;
-
-// Context with generics
-type MyContext = RouterContext<AppState, AppContext, BodyType>;
-
-// Middleware with generics
-type MyMiddleware = RouterMiddleware<AppState, AppContext, BodyType>;
-
-// Parameter middleware with generics
-type MyParamMiddleware = RouterParameterMiddleware<
-  AppState,
-  AppContext,
-  BodyType
->;
+type MyContext = RouterContext<AppState, AppContext>;
+type MyMiddleware = RouterMiddleware<AppState, AppContext>;
+type MyParamMiddleware = RouterParameterMiddleware<AppState, AppContext>;
 ```
 
-### Type Safety Features
-
-- ✅ **Full type inference** - `ctx` and `next` are inferred automatically in route handlers
-- ✅ **Full generic support** - `Router<StateT, ContextT>` for custom state and context types
-- ✅ **Type-safe parameters** - `ctx.params` is fully typed and always defined
-- ✅ **Type-safe state** - `ctx.state` respects your state type
-- ✅ **Type-safe middleware** - Middleware functions are fully typed
-- ✅ **Type-safe HTTP methods** - Methods support generic type extensions
-- ✅ **Custom HTTP method inference** - Use `as const` with `methods` option for typed custom methods
-- ✅ **Compatible with @types/koa-router** - Matches official type structure
+Route handlers receive `ctx.params` and `ctx.request.params`. A `not-found` handler can run before either exists. Use `RouterEventHandler` for a separately declared event handler.
 
 ## Quick Start
 
@@ -262,9 +192,11 @@ Create a new router instance.
 | `prefix`    | `string`                       | Prefix all routes with this path                                                                                                                                               |
 | `exclusive` | `boolean \| 'specificity'`     | `true`: only run the last-registered matching route. `'specificity'`: only run the route with the fewest path parameters (OpenAPI-compliant). Omit to run all matching routes. |
 | `host`      | `string \| string[] \| RegExp` | Match routes only for this hostname(s)                                                                                                                                         |
-| `methods`   | `string[]`                     | Custom HTTP methods to support                                                                                                                                                 |
+| `methods`   | `readonly string[]`            | Methods recognized by `allowedMethods()`                                                                                                                                       |
 | `sensitive` | `boolean`                      | Enable case-sensitive routing (routes; middleware paths match any case)                                                                                                        |
-| `strict`    | `boolean`                      | Require trailing slashes                                                                                                                                                       |
+| `strict`    | `boolean`                      | Match trailing slashes as written in the route pattern.                                                                                                                        |
+| `trailing`  | `boolean`                      | Allow an optional trailing delimiter. Defaults to `!strict`.                                                                                                                   |
+| `delimiter` | `string`                       | Separate path segments with this character. Defaults to `/`.                                                                                                                   |
 
 **Example:**
 
@@ -291,7 +223,7 @@ Router provides methods for all standard HTTP verbs:
 - `router.trace(path, ...middleware)` - TRACE method
 - `router.all(path, ...middleware)` - Match any HTTP method
 
-**Note:** All standard HTTP methods (as defined by Node.js `http.METHODS`) are automatically available as router methods. The `methods` option in the constructor can be used to limit which methods the router responds to, but you cannot use truly custom HTTP methods beyond the standard set.
+The router installs the verbs in Node.js `http.METHODS` on its prototype. The `methods` option tells `allowedMethods()` which methods it recognizes when handling an unanswered request.
 
 **Basic Example:**
 
@@ -330,14 +262,14 @@ router.copy('/files/:source', async (ctx) => {
   ctx.body = { message: 'File copied' };
 });
 
-// Limiting which methods the router responds to
+// Configure the methods recognized by allowedMethods()
 const apiRouter = new Router({
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] // Only these methods
 });
 
 apiRouter.get('/users', getUsers);
 apiRouter.post('/users', createUser);
-// router.purge() won't work here because PURGE is not in the methods array
+// An unanswered PURGE request receives 501 from apiRouter.allowedMethods().
 ```
 
 **Note:** HEAD requests are automatically supported for all GET routes. When you define a GET route, HEAD requests will execute the same handler and return the same headers but with an empty body.
@@ -653,7 +585,9 @@ if (layer) {
 
 ### router.url()
 
-Generate URL from route name and parameters.
+Generate a URL from a route name and parameters. Named values must be own properties of the parameter object.
+
+Both `router.url()` and `Router.url()` accept `encodePath` for literal text in the route pattern. Parameter values use `encodeURIComponent` by default. Set `encode` to customize how those values are encoded.
 
 ```javascript
 router.get('user', '/users/:id', handler);
@@ -695,23 +629,20 @@ router.param(param: string, middleware: RouterParameterMiddleware): Router
 **TypeScript Example:**
 
 ```typescript
-import type { RouterParameterMiddleware } from '@koa/router';
-import type { Next } from 'koa';
-
-router.param('user', (async (id: string, ctx: RouterContext, next: Next) => {
+router.param('user', async (id, ctx, next) => {
   ctx.state.user = await User.findById(id);
   if (!ctx.state.user) {
     ctx.throw(404, 'User not found');
   }
   return next();
-}) as RouterParameterMiddleware);
+});
 
-router.get('/users/:user', (ctx: RouterContext) => {
+router.get('/users/:user', (ctx) => {
   // ctx.state.user is already loaded and typed
   ctx.body = ctx.state.user;
 });
 
-router.get('/users/:user/friends', (ctx: RouterContext) => {
+router.get('/users/:user/friends', (ctx) => {
   // ctx.state.user is available here too
   return ctx.state.user.getFriends();
 });
@@ -770,7 +701,7 @@ Register an event handler on the router for lifecycle events.
 **Signature:**
 
 ```typescript
-router.on(event: RouterEventSelector, handler: RouterMiddleware): Router
+router.on(event: RouterEventSelector, handler: RouterEventHandler): Router
 ```
 
 **Parameters:**
@@ -778,7 +709,7 @@ router.on(event: RouterEventSelector, handler: RouterMiddleware): Router
 | Parameter | Type                  | Description                                                      |
 | --------- | --------------------- | ---------------------------------------------------------------- |
 | `event`   | `RouterEventSelector` | Event name string, `RouterEvents` constant, or selector function |
-| `handler` | `RouterMiddleware`    | Middleware function `(ctx, next) => {}`                          |
+| `handler` | `RouterEventHandler`  | Middleware function `(ctx, next) => {}`                          |
 
 **Returns:** Router instance for chaining.
 
@@ -1183,7 +1114,7 @@ router.get('/users/:id', (ctx: RouterContext) => {
 Extend the router context with custom properties:
 
 ```typescript
-import Router, { RouterContext } from '@koa/router';
+import Router, { type RouterContext } from '@koa/router';
 import type { Next } from 'koa';
 
 interface UserState {
@@ -1318,6 +1249,8 @@ describe('Router', () => {
 ```
 
 ## Migration Guides
+
+Move per-route state and context type arguments to `new Router<State, Context>()`. Replace the third response body type argument with `satisfies` on the response value. Use `RouterOptions` and `Router` in place of `RouterOptionsWithMethods` and `RouterWithMethods`. Register regular expressions individually and use string arrays for multiple paths.
 
 Remove `@types/@koa__router` if installed and import the bundled types directly from `@koa/router`. See [TypeScript Support](#typescript-support).
 

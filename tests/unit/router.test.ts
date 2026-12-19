@@ -1153,6 +1153,38 @@ it('parameter added to request in ctx with sub router', async () => {
 });
 
 describe('Router#[verb]()', () => {
+  it('adds HEAD only once for routes supporting GET and HEAD', () => {
+    const router = new Router().all('/all', () => {});
+    router.register('/both', ['get', 'HEAD'], () => {});
+
+    for (const layer of router.stack) {
+      assert.strictEqual(
+        layer.methods.filter((method) => method === 'HEAD').length,
+        1
+      );
+    }
+  });
+
+  it('keeps parameter handlers in URL order for each path in an array', async () => {
+    const router = new Router();
+    const order: string[] = [];
+    router.get(['/one/:a/:b', '/two/:b/:a'], (ctx) => {
+      ctx.body = order.join(',');
+    });
+    for (const name of ['a', 'b']) {
+      router.param(name, (_value, _ctx, next) => {
+        order.push(name);
+        return next();
+      });
+    }
+
+    const client = request(new Koa().use(router.routes()).callback());
+    await client.get('/one/1/2').expect(200, 'a,b');
+    order.length = 0;
+    await client.get('/two/1/2').expect(200, 'b,a');
+    assert.notStrictEqual(router.stack[0].stack, router.stack[1].stack);
+  });
+
   it('registers route specific to HTTP verb', () => {
     const app = new Koa();
     const router = new Router();
@@ -1931,6 +1963,7 @@ it('should throw error when called without any middleware functions', () => {
   const router = new Router();
 
   assert.throws(() => {
+    // @ts-expect-error A path alone is invalid at runtime.
     router.use('/path');
   }, /You must provide at least one middleware function/);
 });
@@ -1939,8 +1972,37 @@ it('should throw error when called with only path array and no middleware', () =
   const router = new Router();
 
   assert.throws(() => {
+    // @ts-expect-error A path array also requires middleware.
     router.use(['/path1', '/path2']);
   }, /You must provide at least one middleware function/);
+});
+
+it('keeps parent param handlers on the mounted layers only', async () => {
+  const calls: string[] = [];
+  const handler: RouterMiddleware = (ctx) => {
+    ctx.status = 204;
+  };
+  const child = new Router().get('/first/:id', handler);
+  child.param('id', (value, _ctx, next) => {
+    calls.push('child ' + value);
+    return next();
+  });
+  const parent = new Router().param('id', (value, _ctx, next) => {
+    calls.push('parent ' + value);
+    return next();
+  });
+  parent.use('/api', child.routes());
+  child.get('/later/:id', handler);
+
+  const app = new Koa().use(parent.routes()).use(child.routes());
+  const client = request(app.callback());
+  await client.get('/api/first/1').expect(204);
+  assert.deepStrictEqual(calls, ['child 1', 'parent 1']);
+
+  calls.length = 0;
+  await client.get('/first/1').expect(204);
+  await client.get('/later/2').expect(204);
+  assert.deepStrictEqual(calls, ['child 1', 'child 2']);
 });
 
 it('should not share middleware stack between original and nested router layers', () => {
@@ -2034,6 +2096,16 @@ it('should accept valid string arrays as multiple paths', async () => {
 });
 
 describe('Router#register()', () => {
+  it('passes explicit trailing and delimiter options to path-to-regexp', () => {
+    const router = new Router();
+    router.register('/items', ['GET'], () => {}, { trailing: false });
+    router.register('/file/:name', ['GET'], () => {}, { delimiter: '.' });
+
+    assert.strictEqual(router.match('/items/', 'GET').route, false);
+    assert.strictEqual(router.match('/file/abc.txt', 'GET').route, false);
+    assert.strictEqual(router.match('/file/abc', 'GET').route, true);
+  });
+
   it('registers new routes', async () => {
     const app = new Koa();
     const router = new Router();
@@ -2048,6 +2120,19 @@ describe('Router#register()', () => {
 });
 
 describe('Router#redirect()', () => {
+  it('keeps reserved characters encoded in a generated redirect target', async () => {
+    const router = new Router();
+    router.get('old', '/old', () => {});
+    router.get('user', '/users/:id', () => {});
+    const target = router.url('user', { id: 'a/b?c#d' });
+    const expected = '/users/a%2Fb%3Fc%23d';
+    assert.strictEqual(target, expected);
+    router.redirect('old', target);
+
+    const client = request(new Koa().use(router.routes()).callback());
+    await client.post('/old').expect(301).expect('Location', expected);
+  });
+
   it('registers redirect routes', async () => {
     const app = new Koa();
     const router = new Router();
@@ -2117,9 +2202,7 @@ it('redirects using symbols as route names', async () => {
   app.use(router.routes());
   const homeSymbol = Symbol('home');
   const signUpFormSymbol = Symbol('sign-up-form');
-  // @ts-expect-error - testing symbol as route name
   router.get(homeSymbol, '/', () => {});
-  // @ts-expect-error - testing symbol as route name
   router.get(signUpFormSymbol, '/sign-up-form', () => {});
   router.redirect(homeSymbol, signUpFormSymbol);
   const res = await request(http.createServer(app.callback()))
@@ -2174,12 +2257,10 @@ describe('Router#route()', () => {
 
   it('supports symbols as names', () => {
     const childSymbol = Symbol('child');
-    // @ts-expect-error - testing symbol as route name
     const subrouter = new Router().get(childSymbol, '/hello', (ctx) => {
       ctx.body = { hello: 'world' };
     });
     const router = new Router().use(subrouter.routes());
-    // @ts-expect-error - testing symbol as route name
     const route = router.route(childSymbol);
     assert.strictEqual(route && route.name, childSymbol);
   });
@@ -2189,17 +2270,44 @@ describe('Router#route()', () => {
     router.get('books', '/books', (ctx) => {
       ctx.status = 204;
     });
-    // @ts-expect-error - testing symbol as route name
     router.get(Symbol('Picard'), '/enterprise', (ctx) => {
       ctx.status = 204;
     });
     assert.strictEqual(Boolean(router.route('Picard')), false);
-    // @ts-expect-error - testing symbol as route name
     assert.strictEqual(Boolean(router.route(Symbol('books'))), false);
   });
 });
 
 describe('Router#url()', () => {
+  it('requires own parameter values even for names on Object.prototype', () => {
+    const router = new Router().get('user', '/users/:id', () => {});
+    const inherited = Object.create({ id: 'default' });
+    assert.throws(
+      () => router.url('user', inherited),
+      /Missing parameters: id/
+    );
+    assert.throws(
+      () => Router.url('/:toString', {}),
+      /Missing parameters: toString/
+    );
+    assert.strictEqual(
+      Router.url('/:toString', { toString: 'custom' }),
+      '/custom'
+    );
+    assert.strictEqual(Router.url('/users{/:id}', inherited), '/users');
+  });
+
+  it('applies encodePath to literal text and encodes parameter values separately', () => {
+    const path = '/a b/:id';
+    const options = { encodePath: encodeURI };
+    const router = new Router().get('page', path, () => {});
+    assert.strictEqual(
+      router.url('page', { id: 'a/b' }, options),
+      '/a%20b/a%2Fb'
+    );
+    assert.strictEqual(Router.url(path, 'a/b', options), '/a%20b/a%2Fb');
+  });
+
   it('generates URL for given route name', () => {
     const app = new Koa();
     const router = new Router();
@@ -2325,13 +2433,11 @@ describe('Router#url()', () => {
     router.get('books', '/books', (ctx) => {
       ctx.status = 204;
     });
-    // @ts-expect-error - testing symbol as route name
     router.get(Symbol('Picard'), '/enterprise', (ctx) => {
       ctx.status = 204;
     });
 
     assert.strictEqual(router.url('Picard') instanceof Error, true);
-    // @ts-expect-error - testing symbol as route name
     assert.strictEqual(router.url(Symbol('books')) instanceof Error, true);
   });
 
@@ -2861,6 +2967,27 @@ describe('Router#param()', () => {
 });
 
 describe('Router#opts', () => {
+  it('applies router-level trailing and delimiter options', () => {
+    const router = new Router({ trailing: false, delimiter: '.' });
+    router.get('/file/:name', () => {});
+    assert.strictEqual(router.match('/file/abc', 'GET').route, true);
+    assert.strictEqual(router.match('/file/abc.txt', 'GET').route, false);
+    assert.strictEqual(router.match('/file/abc.', 'GET').route, false);
+  });
+
+  it('keeps prefixes independent when routers reuse options', () => {
+    const options = { prefix: '/a' };
+    const first = new Router(options);
+    const second = new Router(options).get('/first', () => {});
+    first.prefix('/b');
+    second.get('/second', () => {});
+    assert.strictEqual(options.prefix, '/a');
+    assert.deepStrictEqual(
+      second.stack.map((layer) => layer.path),
+      ['/a/first', '/a/second']
+    );
+  });
+
   it('responds with 200', async () => {
     const app = new Koa();
     const router = new Router({
@@ -4270,6 +4397,35 @@ describe('Router#prefix', () => {
 });
 
 describe('Static Router#url()', () => {
+  it('uses named and positional parameters inside optional groups', () => {
+    const path = '/user{/:id{/:section}}';
+    assert.strictEqual(Router.url(path, { id: 42 }), '/user/42');
+    assert.strictEqual(
+      Router.url(path, 42, 'some info'),
+      '/user/42/some%20info'
+    );
+    assert.strictEqual(Router.url(path), '/user');
+  });
+
+  it('preserves wildcard arrays and query options', () => {
+    const parts = ['a b', 'c.txt'];
+    const router = new Router().get('file', '/files/*parts', () => {});
+    assert.strictEqual(router.url('file', { parts }), '/files/a%20b/c.txt');
+    assert.strictEqual(
+      Router.url('/files{/*parts}', { parts, query: 'v=1' }),
+      '/files/a%20b/c.txt?v=1'
+    );
+    assert.strictEqual(Router.url('/files{/*parts}', {}), '/files');
+    assert.strictEqual(
+      Router.url('/user/:id/*parts', 42, parts),
+      '/user/42/a%20b/c.txt'
+    );
+  });
+
+  it('rejects missing positional values instead of generating undefined segments', () => {
+    assert.throws(() => Router.url('/a/:x/b/:y', 3), /Missing parameters: y/);
+  });
+
   it('generates route URL', () => {
     const url = Router.url('/:category/:title', {
       category: 'programming',
@@ -5709,7 +5865,7 @@ describe('guards are not skipped', () => {
 
     it('with a RegExp path, whatever the case of the request path', async () => {
       const calls = { count: 0 };
-      const captures: string[][] = [];
+      const captures: (string | undefined)[][] = [];
       const router = new Router();
       router.use(/^\/(staff)\//, (ctx, next) => {
         captures.push(ctx.captures ?? []);

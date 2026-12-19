@@ -2,351 +2,227 @@
  * Type definitions for @koa/router
  */
 
+import type { ParsedUrlQueryInput } from 'node:querystring';
 import type {
-  ParameterizedContext,
   DefaultContext,
   DefaultState,
-  Middleware
-} from 'koa';
-import type { RouterInstance as Router } from './router';
-import type Layer from './layer';
-
-/**
- * Re-export Koa types for convenience
- * This makes types.ts the single source of truth for all type imports
- */
-export type {
   Middleware,
-  ParameterizedContext,
-  DefaultContext,
-  DefaultState
+  Next,
+  ParameterizedContext
 } from 'koa';
+import type {
+  CompileOptions,
+  ParseOptions,
+  PathToRegexpOptions
+} from 'path-to-regexp';
+import type { HTTP_METHODS, RouterEvents } from './constants';
+import type Router from './router';
+import type RouterLayer from './layer';
 
-export type RouterOptions = {
-  /**
-   * Control which route is executed when multiple routes match a request.
-   *
-   * - `true` — run only the last registered matching route (legacy behaviour)
-   * - `'specificity'` — run only the most specific matching route, defined as
-   *   the one with the fewest path parameters. This is OpenAPI-compliant
-   *   (see https://spec.openapis.org/oas/v3.0.3#path-templating-matching) and
-   *   is the recommended mode for code generated from OpenAPI specifications.
-   *   When two routes have an equal number of parameters the last registered
-   *   one wins, preserving deterministic behaviour.
-   * - `false` / omitted — all matching routes run in registration order
-   */
-  exclusive?: boolean | 'specificity';
-
-  /**
-   * Prefix for all routes
-   */
-  prefix?: string;
-
-  /**
-   * Host for router match (string, array of strings, or RegExp)
-   * - string: exact match
-   * - string[]: matches if input equals any string in the array
-   * - RegExp: pattern match
-   */
-  host?: string | string[] | RegExp;
-
-  /**
-   * HTTP methods this router should respond to
-   */
-  methods?: string[];
-
-  /**
-   * Path to use for routing (internal)
-   */
-  routerPath?: string;
-
-  /**
-   * Whether to use case-sensitive routing
-   */
-  sensitive?: boolean;
-
-  /**
-   * Whether trailing slashes are significant
-   */
-  strict?: boolean;
-
-  /**
-   * Additional options passed through
-   */
-  [key: string]: unknown;
-};
-
-export type LayerOptions = {
-  /**
-   * Route name for URL generation
-   */
-  name?: string | null;
-
-  /**
-   * Case sensitive routing
-   */
-  sensitive?: boolean;
-
-  /**
-   * Require trailing slash
-   */
-  strict?: boolean;
-
-  /**
-   * Whether trailing slashes matter (path-to-regexp v8)
-   */
-  trailing?: boolean;
-
-  /**
-   * Route path ends at this path
-   */
-  end?: boolean;
-
-  /**
-   * Prefix for the route
-   */
-  prefix?: string;
-
-  /**
-   * Ignore captures in route matching
-   */
-  ignoreCaptures?: boolean;
-
-  /**
-   * Ignore a generated wildcard route parameter when populating ctx.params
-   *
-   * @internal
-   */
-  ignoreWildcardParameter?: string | number;
-
-  /**
-   * Treat path as a regular expression
-   */
-  pathAsRegExp?: boolean;
-
-  /**
-   * Additional options passed through to path-to-regexp
-   */
-  [key: string]: unknown;
-};
-
-export type UrlOptions = {
-  /**
-   * Query string parameters
-   */
-  query?: Record<string, unknown> | string;
-
-  [key: string]: unknown;
-};
-
-export type RouterParameterContext<
+export type RouterInstance<
   StateT = DefaultState,
   ContextT = DefaultContext
-> = {
-  /**
-   * URL parameters
-   */
-  params: Record<string, string>;
+> = Router<StateT, ContextT>;
+export type RouteName = string | symbol;
+export type RoutePath = string | RegExp;
+export type Host = string | string[] | RegExp;
+export type RouteParams = Record<string, string>;
+export type Captures = (string | undefined)[];
 
-  /**
-   * Router instance
-   */
-  router: Router<StateT, ContextT>;
-
-  /**
-   * Matched route path (internal)
-   */
-  _matchedRoute?: string | RegExp;
-
-  /**
-   * Matched route name (internal)
-   */
-  _matchedRouteName?: string;
+export type RouterOptions = PathToRegexpOptions & {
+  /** Run the last matching route, or the one with the fewest parameters. */
+  exclusive?: boolean | 'specificity';
+  prefix?: string;
+  host?: Host;
+  /** Methods recognized by allowedMethods(). */
+  methods?: readonly string[];
+  routerPath?: string;
+  ignoreCaptures?: boolean;
+  strict?: boolean;
 };
 
-export type RouterParameterMiddleware<
+export type LayerOptions = PathToRegexpOptions & {
+  name?: RouteName | null;
+  strict?: boolean;
+  prefix?: string;
+  ignoreCaptures?: boolean;
+  /** @internal Generated wildcard excluded from ctx.params. */
+  ignoreWildcardParameter?: string | number;
+  pathAsRegExp?: boolean;
+};
+
+export type UrlQuery = ParsedUrlQueryInput | string;
+
+export type UrlOptions = CompileOptions &
+  ParseOptions & {
+    query?: UrlQuery;
+  };
+
+export type ValidationArguments =
+  | [context: { params?: RouteParams }, next: Next]
+  | [value: string, context: unknown, next: Next];
+
+export type ParameterValidationOptions = {
+  /** Defaults to 400. */
+  status?: number;
+  message?: string;
+  expose?: boolean;
+  createError?: (parameterName: string, value: string) => Error;
+};
+
+export type Layer<
   StateT = DefaultState,
-  ContextT = DefaultContext,
-  BodyT = unknown
-> = (
-  parameterValue: string,
-  context: RouterContext<StateT, ContextT, BodyT>,
-  next: () => Promise<unknown>
-) => unknown | Promise<unknown>;
+  ContextT = DefaultContext
+> = RouterLayer<StateT, ContextT>;
 
-export type MatchResult<
-  StateT = DefaultState,
-  ContextT = DefaultContext,
-  BodyT = unknown
-> = {
-  /**
-   * Layers that matched the path
-   */
-  path: Layer<StateT, ContextT, BodyT>[];
+export type DecodedPath = {
+  path: string;
+  isDecoded: boolean;
+};
 
-  /**
-   * Layers that matched both path and HTTP method
-   */
-  pathAndMethod: Layer<StateT, ContextT, BodyT>[];
+export type LayerMatch<StateT, ContextT> = {
+  unmatchedMiddleware?: Layer<StateT, ContextT>[];
+  decodedPaths?: Map<Layer<StateT, ContextT>, DecodedPath>;
+};
 
-  /**
-   * Whether a route (not just middleware) was matched
-   */
+export type MatchResult<StateT = DefaultState, ContextT = DefaultContext> = {
+  path: Layer<StateT, ContextT>[];
+  pathAndMethod: Layer<StateT, ContextT>[];
+  /** At least one route matched both path and method. */
   route: boolean;
 };
 
 export type AllowedMethodsOptions = {
-  /**
-   * Throw error instead of setting status and header
-   */
   throw?: boolean;
-
-  /**
-   * Throw the returned value in place of the default NotImplemented error
-   */
   notImplemented?: () => Error;
-
-  /**
-   * Throw the returned value in place of the default MethodNotAllowed error
-   */
   methodNotAllowed?: () => Error;
 };
 
-/**
- * Extended Koa context with router-specific properties
- * Matches the structure from @types/koa-router
- */
+/** Koa enters the router before a layer has supplied parameters. */
+export type RoutingContext<StateT, ContextT> = ParameterizedContext<
+  StateT,
+  ContextT
+> & {
+  router?: Router<StateT, ContextT>;
+  params?: RouteParams;
+  request: { params?: RouteParams };
+  routerPath?: RoutePath;
+  routerName?: RouteName;
+  matched?: Layer<StateT, ContextT>[];
+  routeMatched?: boolean;
+  captures?: Captures;
+  newRouterPath?: string;
+  _matchedRoute?: RoutePath;
+  _matchedRouteName?: RouteName;
+  _matchedParams?: WeakMap<object, Map<string, string>>;
+};
+
+/** Context passed to middleware after a route matches. */
 export type RouterContext<
   StateT = DefaultState,
-  ContextT = DefaultContext,
-  BodyT = unknown
-> = ParameterizedContext<
-  StateT,
-  ContextT & RouterParameterContext<StateT, ContextT>,
-  BodyT
-> & {
-  /**
-   * Request with params (set by router during routing)
-   */
-  request: {
-    params: Record<string, string>;
-  };
-
-  /**
-   * Path of matched route
-   */
-  routerPath?: string;
-
-  /**
-   * Name of matched route
-   */
-  routerName?: string;
-
-  /**
-   * Array of matched layers
-   */
-  matched?: Layer<StateT, ContextT, BodyT>[];
-
-  /**
-   * Whether a route (with HTTP methods) was matched for this request.
-   * Set by the router before any handlers run.
-   *
-   * Use this in app-level middleware after `router.routes()` to detect
-   * requests that the router did not handle.
-   *
-   * @example
-   * ```javascript
-   * app.use(router.routes());
-   * app.use((ctx) => {
-   *   if (!ctx.routeMatched) {
-   *     ctx.status = 404;
-   *     ctx.body = { error: 'Not Found' };
-   *   }
-   * });
-   * ```
-   */
-  routeMatched?: boolean;
-
-  /**
-   * Captured values from path
-   */
-  captures?: string[];
-
-  /**
-   * New router path (for nested routers)
-   */
-  newRouterPath?: string;
-
-  /**
-   * Track param middleware execution (internal)
-   */
-  _matchedParams?: WeakMap<Function, Map<string, string>>;
+  ContextT = DefaultContext
+> = RoutingContext<StateT, ContextT> & {
+  router: Router<StateT, ContextT>;
+  params: RouteParams;
+  request: { params: RouteParams };
 };
 
-/**
- * Router middleware function type
- */
 export type RouterMiddleware<
   StateT = DefaultState,
-  ContextT = DefaultContext,
-  BodyT = unknown
-> = Middleware<StateT, RouterContext<StateT, ContextT, BodyT>, BodyT>;
+  ContextT = DefaultContext
+> = (context: RouterContext<StateT, ContextT>, next: Next) => unknown;
 
-/**
- * HTTP method names in lowercase
- */
-export type HttpMethod =
-  | 'get'
-  | 'post'
-  | 'put'
-  | 'patch'
-  | 'delete'
-  | 'del'
-  | 'head'
-  | 'options'
-  | 'connect'
-  | 'trace'
-  | string;
+export type RouterParameterMiddleware<
+  StateT = DefaultState,
+  ContextT = DefaultContext
+> = (
+  value: string,
+  context: RouterContext<StateT, ContextT>,
+  next: Next
+) => unknown;
 
-/**
- * Router options with generic methods array for type inference
- */
-export type RouterOptionsWithMethods<M extends string = string> = Omit<
-  RouterOptions,
-  'methods'
+export type RouterComposedMiddleware<StateT, ContextT> = Middleware<
+  StateT,
+  ContextT
 > & {
-  methods?: readonly M[];
+  router: Router<StateT, ContextT>;
 };
 
-/**
- * Type for a dynamic HTTP method function on Router
- */
+export type LayerMiddleware<StateT, ContextT> = RouterMiddleware<
+  StateT,
+  ContextT
+> & {
+  param?: string;
+  _originalFn?: RouterParameterMiddleware<StateT, ContextT>;
+};
+
+export type ParameterHandlers<StateT, ContextT> =
+  | RouterParameterMiddleware<StateT, ContextT>
+  | RouterParameterMiddleware<StateT, ContextT>[];
+
+export type RouterEvent = (typeof RouterEvents)[keyof typeof RouterEvents];
+export type RouterEventSelector =
+  | RouterEvent
+  | ((events: typeof RouterEvents) => RouterEvent);
+
+export type RouterEventHandler<
+  StateT = DefaultState,
+  ContextT = DefaultContext
+> = (context: RoutingContext<StateT, ContextT>, next: Next) => unknown;
+
+export type RouteArguments<StateT, ContextT> =
+  | [
+      path: RoutePath | string[],
+      ...middleware: RouterMiddleware<StateT, ContextT>[]
+    ]
+  | [
+      name: RouteName,
+      path: RoutePath,
+      ...middleware: RouterMiddleware<StateT, ContextT>[]
+    ];
+
+/** Method syntax lets subclasses override verbs installed on Router.prototype. */
+export interface RouterVerbs<Args extends unknown[]> {
+  acl(...args: Args): this;
+  bind(...args: Args): this;
+  checkout(...args: Args): this;
+  connect(...args: Args): this;
+  copy(...args: Args): this;
+  delete(...args: Args): this;
+  get(...args: Args): this;
+  head(...args: Args): this;
+  link(...args: Args): this;
+  lock(...args: Args): this;
+  'm-search'(...args: Args): this;
+  merge(...args: Args): this;
+  mkactivity(...args: Args): this;
+  mkcalendar(...args: Args): this;
+  mkcol(...args: Args): this;
+  move(...args: Args): this;
+  notify(...args: Args): this;
+  options(...args: Args): this;
+  patch(...args: Args): this;
+  post(...args: Args): this;
+  propfind(...args: Args): this;
+  proppatch(...args: Args): this;
+  purge(...args: Args): this;
+  put(...args: Args): this;
+  query(...args: Args): this;
+  rebind(...args: Args): this;
+  report(...args: Args): this;
+  search(...args: Args): this;
+  source(...args: Args): this;
+  subscribe(...args: Args): this;
+  trace(...args: Args): this;
+  unbind(...args: Args): this;
+  unlink(...args: Args): this;
+  unlock(...args: Args): this;
+  unsubscribe(...args: Args): this;
+}
+
 export type RouterMethodFunction<
   StateT = DefaultState,
   ContextT = DefaultContext
-> = {
-  <T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  <T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-};
+> = Router<StateT, ContextT>['get'];
 
-/**
- * Router with additional HTTP methods based on the methods option.
- * Use createRouter() factory function for automatic type inference.
- */
-export type RouterWithMethods<
-  M extends string,
-  StateT = DefaultState,
-  ContextT = DefaultContext
-> = Router<StateT, ContextT> &
-  Record<Lowercase<M>, RouterMethodFunction<StateT, ContextT>>;
-
-export type { RouterEvent, RouterEventSelector } from './utils/router-events';
-
-export { type default as Layer } from './layer';
+export type HttpMethod = (typeof HTTP_METHODS)[number] | 'del';
