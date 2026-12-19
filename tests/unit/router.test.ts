@@ -4481,6 +4481,27 @@ describe('Static Router#url()', () => {
     assert.strictEqual(url, '/users/3/items/7?page=2');
   });
 
+  it('preserves a required parameter supplied by an earlier optional group', () => {
+    const path = '/api{/:id}/:kind/:id';
+    const router = new Router().get('item', path, () => {});
+    const expected = '/api/7/book/7';
+    assert.strictEqual(Router.url(path, '7', 'book'), expected);
+    assert.strictEqual(router.url('item', ['7', 'book']), expected);
+    assert.strictEqual(Router.url(path, '7', 'book', '8'), '/api/8/book/8');
+    assert.strictEqual(router.url('item', { id: '7', kind: 'book' }), expected);
+  });
+
+  it('expands positional wildcard values when encoding is disabled', () => {
+    const path = '/api{/:version}/files/*parts';
+    const router = new Router().get('file', path, () => {});
+    const options = { encode: false } as const;
+    assert.strictEqual(
+      Router.url(path, ['v1', 'a'], options),
+      '/api/v1/files/a'
+    );
+    assert.strictEqual(router.url('file', ['a/b'], options), '/api/files/a/b');
+  });
+
   it('keeps wildcard segments together after an optional prefix', () => {
     const path = '/api{/:version}/files/*parts';
     const parts = ['a', 'b'];

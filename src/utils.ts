@@ -482,25 +482,44 @@ function parseUrlArguments(path: string, args: unknown[]) {
   }
 
   const values = hasOptions ? args.slice(0, -1) : args;
-  const { keys, params } = getPositionalUrlParameters(pattern.tokens, values);
-  return { pattern, keys, params, options };
+  const bindings = getPositionalUrlParameters(pattern.tokens, values, options);
+  return { pattern, ...bindings, options };
 }
 
-function getPositionalUrlParameters(tokens: Token[], values: unknown[]) {
+function getPositionalUrlParameters(
+  tokens: Token[],
+  values: unknown[],
+  options?: UrlOptions
+) {
   const required = tokens.filter((token) => 'name' in token);
-  const params = getPositionalValues(required, values);
-  const requiredOnly = required.length > 0 && params.length === required.length;
-  if (requiredOnly) return { keys: required, params };
+  const params = getPositionalValues(required, values, options);
+  const hasGroups = tokens.some((token) => token.type === 'group');
+  if (!hasGroups) return { keys: required, params };
 
   const keys = getUrlKeys(tokens);
-  const allParams = getPositionalValues(keys, values);
+  const matchesCount = required.length > 0 && params.length === required.length;
+  if (matchesCount && missesRequiredKey(keys, params, required)) {
+    return { keys: required, params };
+  }
+
+  const allParams = getPositionalValues(keys, values, options);
   return { keys, params: allParams };
 }
 
-function getPositionalValues(keys: Key[], values: unknown[]) {
+function missesRequiredKey(keys: Key[], params: unknown[], required: Key[]) {
+  const supplied = keys.filter((_, index) => params[index] !== undefined);
+  const names = new Set(supplied.map((key) => key.name));
+  return required.some((key) => !names.has(key.name));
+}
+
+function getPositionalValues(
+  keys: Key[],
+  values: unknown[],
+  options?: UrlOptions
+) {
   const [first] = values;
   if (values.length !== 1 || !Array.isArray(first)) return values;
-  if (keys[0]?.type !== 'wildcard') return first;
+  if (options?.encode === false || keys[0]?.type !== 'wildcard') return first;
   const hasNestedArray = first.some((value) => Array.isArray(value));
   return hasNestedArray ? first : values;
 }
