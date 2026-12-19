@@ -4462,6 +4462,32 @@ describe('Router#prefix', () => {
 });
 
 describe('Static Router#url()', () => {
+  it('keeps positional values for required parameters after optional groups', () => {
+    const path = '/api{/:version}/items/:id';
+    const router = new Router({ prefix: '/api{/:version}' });
+    router.get('item', '/items/:id', () => {});
+
+    assert.strictEqual(Router.url(path, 7), '/api/items/7');
+    assert.strictEqual(router.url('item', 7), '/api/items/7');
+    assert.strictEqual(Router.url(path, 'v1', 7), '/api/v1/items/7');
+    assert.strictEqual(Router.url(path, undefined, 7), '/api/items/7');
+    assert.strictEqual(router.url('item', { id: 7 }), '/api/items/7');
+  });
+
+  it('skips optional groups between positional values with query options', () => {
+    const path = '/users/:user{/:section}/items/:id';
+    const options = { query: { page: 2 } };
+    const url = Router.url(path, [3, 7], options);
+    assert.strictEqual(url, '/users/3/items/7?page=2');
+  });
+
+  it('keeps wildcard segments together after an optional prefix', () => {
+    const path = '/api{/:version}/files/*parts';
+    const parts = ['a', 'b'];
+    assert.strictEqual(Router.url(path, parts), '/api/files/a/b');
+    assert.strictEqual(Router.url(path, ['v1', parts]), '/api/v1/files/a/b');
+  });
+
   it('uses named and positional parameters inside optional groups', () => {
     const path = '/user{/:id{/:section}}';
     assert.strictEqual(Router.url(path, { id: 42 }), '/user/42');

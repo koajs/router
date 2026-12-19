@@ -469,9 +469,9 @@ function parseUrlArguments(path: string, args: unknown[]) {
     args.length > 1 && (last === undefined || isUrlObject(last));
   const options: UrlOptions | undefined = hasOptions ? last : undefined;
   const pattern = parsePath(path, options);
-  const keys = getUrlKeys(pattern.tokens);
 
   if (isUrlObject(first)) {
+    const keys = getUrlKeys(pattern.tokens);
     const inlineQuery =
       !options &&
       Object.hasOwn(first, 'query') &&
@@ -482,10 +482,27 @@ function parseUrlArguments(path: string, args: unknown[]) {
   }
 
   const values = hasOptions ? args.slice(0, -1) : args;
-  const positionalList =
-    values.length === 1 && Array.isArray(first) && keys[0]?.type !== 'wildcard';
-  const params = positionalList ? first : values;
+  const { keys, params } = getPositionalUrlParameters(pattern.tokens, values);
   return { pattern, keys, params, options };
+}
+
+function getPositionalUrlParameters(tokens: Token[], values: unknown[]) {
+  const required = tokens.filter((token) => 'name' in token);
+  const params = getPositionalValues(required, values);
+  const requiredOnly = required.length > 0 && params.length === required.length;
+  if (requiredOnly) return { keys: required, params };
+
+  const keys = getUrlKeys(tokens);
+  const allParams = getPositionalValues(keys, values);
+  return { keys, params: allParams };
+}
+
+function getPositionalValues(keys: Key[], values: unknown[]) {
+  const [first] = values;
+  if (values.length !== 1 || !Array.isArray(first)) return values;
+  if (keys[0]?.type !== 'wildcard') return first;
+  const hasNestedArray = first.some((value) => Array.isArray(value));
+  return hasNestedArray ? first : values;
 }
 
 function isUrlObject(value: unknown): value is Record<string, unknown> {
