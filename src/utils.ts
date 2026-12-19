@@ -445,7 +445,8 @@ export function createParameterValidationMiddleware(
 function parseUrlArguments(path: string, args: unknown[]) {
   const first = args[0];
   const last = args.at(-1);
-  const hasOptions = args.length > 1 && isUrlObject(last);
+  const hasOptions =
+    args.length > 1 && (last === undefined || isUrlObject(last));
   const options: UrlOptions | undefined = hasOptions ? last : undefined;
   const pattern = parsePath(path, options);
   const keys = getUrlKeys(pattern.tokens);

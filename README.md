@@ -1250,7 +1250,7 @@ describe('Router', () => {
 
 ## Migration Guides
 
-Move per-route state and context type arguments to `new Router<State, Context>()`. Replace the third response body type argument with `satisfies` on the response value. Use `RouterOptions` and `Router` in place of `RouterOptionsWithMethods` and `RouterWithMethods`. Register regular expressions individually and use string arrays for multiple paths.
+Move per-route state and context type arguments to `new Router<State, Context>()`. Replace the third response body type argument with `satisfies` on the response value. Use `RouterOptions` and `Router` in place of `RouterOptionsWithMethods` and `RouterWithMethods`.
 
 Remove `@types/@koa__router` if installed and import the bundled types directly from `@koa/router`. See [TypeScript Support](#typescript-support).
 

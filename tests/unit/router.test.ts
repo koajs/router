@@ -1262,6 +1262,12 @@ describe('Router#[verb]()', () => {
     assert.strictEqual(router.stack[1].path, '/two');
   });
 
+  it('registers string and RegExp paths together', () => {
+    const router = new Router().get(['/plain', /^\/legacy$/], () => {});
+    assert.strictEqual(router.match('/plain', 'GET').route, true);
+    assert.strictEqual(router.match('/legacy', 'GET').route, true);
+  });
+
   it('resolves non-parameterized routes without attached parameters', async () => {
     const app = new Koa();
     const router = new Router();
@@ -4405,6 +4411,14 @@ describe('Static Router#url()', () => {
       '/user/42/some%20info'
     );
     assert.strictEqual(Router.url(path), '/user');
+  });
+
+  it('accepts explicit undefined options after a positional array', () => {
+    const path = '/:a/:b';
+    const router = new Router().get('pair', path, () => {});
+    assert.strictEqual(Router.url(path, [1, 2], undefined), '/1/2');
+    assert.strictEqual(router.url('pair', [1, 2], undefined), '/1/2');
+    assert.strictEqual(Router.url('/*parts', ['a', 'b'], undefined), '/a/b');
   });
 
   it('preserves wildcard arrays and query options', () => {
