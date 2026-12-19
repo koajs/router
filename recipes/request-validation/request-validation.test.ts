@@ -38,7 +38,7 @@ type ValidationSchema = {
 describe('Request Validation', () => {
   it('should validate request data with middleware', async () => {
     const app = new Koa();
-    const router = new Router();
+    const router = new Router<Koa.DefaultState, ContextWithBody>();
 
     app.use(async (ctx, next) => {
       if (ctx.request.is('application/json')) {

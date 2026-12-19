@@ -21,16 +21,12 @@ async function runBenchmark(
       'node',
       [
         '--require',
-        'ts-node/register',
+        'ts-node/register/transpile-only',
         'tests/bench/run.ts',
         String(factor),
         String(useMiddleware)
       ],
       {
-        env: {
-          ...process.env,
-          TS_NODE_PROJECT: 'tsconfig.bench.json'
-        },
         stdio: 'inherit',
         cwd: projectRoot
       }

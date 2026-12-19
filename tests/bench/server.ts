@@ -55,7 +55,6 @@ for (let i = n; i > 0; i--) {
 }
 
 if (process.env.DEBUG) {
-  // eslint-disable-next-line no-console
   console.log('Router debug info:', router);
 }
 

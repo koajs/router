@@ -21,7 +21,7 @@ type ContextWithBody = RouterContext & {
 describe('TypeScript Recipe', () => {
   it('should work with typed route handlers', async () => {
     const app = new Koa();
-    const router = new Router();
+    const router = new Router<Koa.DefaultState, ContextWithBody>();
 
     app.use(async (ctx, next) => {
       if (ctx.request.is('application/json')) {

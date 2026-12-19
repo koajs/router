@@ -650,7 +650,7 @@ describe('router-events utilities', () => {
         const emitter = new RouterEventEmitter();
         const order: number[] = [];
 
-        emitter.register('not-found', async (ctx, next) => {
+        emitter.register('not-found', async (_ctx, next) => {
           order.push(1);
           await next();
         });
@@ -700,12 +700,12 @@ describe('router-events utilities', () => {
         const emitter = new RouterEventEmitter();
         const order: number[] = [];
 
-        emitter.register('not-found', async (ctx, next) => {
+        emitter.register('not-found', async (_ctx, next) => {
           order.push(1);
           await next();
           order.push(4);
         });
-        emitter.register('not-found', async (ctx, next) => {
+        emitter.register('not-found', async (_ctx, next) => {
           order.push(2);
           await next();
           order.push(3);
@@ -739,7 +739,7 @@ describe('router-events utilities', () => {
         const emitter = new RouterEventEmitter();
         const order: string[] = [];
 
-        emitter.register('not-found', async (ctx, next) => {
+        emitter.register('not-found', async (_ctx, next) => {
           order.push('handler');
           await next();
         });
@@ -839,8 +839,8 @@ describe('parameter-helpers utilities', () => {
 
     it('should return array for single middleware function', () => {
       const middleware: RouterParameterMiddleware = async (
-        value,
-        ctx,
+        _value,
+        _ctx,
         next
       ) => {
         return next();
@@ -854,15 +854,15 @@ describe('parameter-helpers utilities', () => {
 
     it('should return array as-is for array input', () => {
       const middleware1: RouterParameterMiddleware = async (
-        value,
-        ctx,
+        _value,
+        _ctx,
         next
       ) => {
         return next();
       };
       const middleware2: RouterParameterMiddleware = async (
-        value,
-        ctx,
+        _value,
+        _ctx,
         next
       ) => {
         return next();
@@ -882,8 +882,8 @@ describe('parameter-helpers utilities', () => {
 
     it('should handle single item array', () => {
       const middleware: RouterParameterMiddleware = async (
-        value,
-        ctx,
+        _value,
+        _ctx,
         next
       ) => {
         return next();
