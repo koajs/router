@@ -46,9 +46,9 @@
     "jsonwebtoken": "^9.0.3",
     "koa": "^3.2.1",
     "methods": "^1.1.2",
-    "np": "^12.1.1",
     "oxfmt": "^0.79.0",
     "oxlint": "^1.94.0",
+    "release-it": "21.1.2",
     "rimraf": "^6.1.3",
     "supertest": "^7.3.1",
     "ts-node": "^10.9.2",
@@ -124,9 +124,36 @@
     "prebuild": "rimraf dist",
     "build": "tsup",
     "prepublishOnly": "npm run build",
-    "release": "np --test-script test:all",
+    "release": "node scripts/release.mts",
+    "release:dry": "node scripts/release.mts --dry-run",
+    "release:patch": "node scripts/release.mts patch",
+    "release:patch:dry": "node scripts/release.mts patch --dry-run",
+    "release:minor": "node scripts/release.mts minor",
+    "release:minor:dry": "node scripts/release.mts minor --dry-run",
+    "release:major": "node scripts/release.mts major",
+    "release:major:dry": "node scripts/release.mts major --dry-run",
+    "release:alpha": "node scripts/release.mts --preRelease=alpha",
+    "release:alpha:dry": "node scripts/release.mts --preRelease=alpha --dry-run",
+    "release:beta": "node scripts/release.mts --preRelease=beta",
+    "release:beta:dry": "node scripts/release.mts --preRelease=beta --dry-run",
+    "release:rc": "node scripts/release.mts --preRelease=rc",
+    "release:rc:dry": "node scripts/release.mts --preRelease=rc --dry-run",
+    "release:tag": "node scripts/release.mts tag",
+    "release:tag:dry": "node scripts/release.mts tag --dry-run",
     "validate": "npm run lint:ci && npm run ts:check && npm run ts:check:test && npm run test:all",
     "prepare": "npm run setup",
     "setup": "node scripts/hooks.mts"
+  },
+  "release-it": {
+    "git": {
+      "requireBranch": "release/v*",
+      "requireUpstream": false,
+      "commitMessage": "chore(release): v${version}",
+      "tag": false,
+      "push": false
+    },
+    "npm": {
+      "publish": false
+    }
   }
 }
