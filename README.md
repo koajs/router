@@ -1301,29 +1301,8 @@ npm run ts:check
 
 ### Releasing
 
-Use a clean, up-to-date checkout of `master` and an authenticated GitHub CLI.
-Keep 15.x releases on the `v15` maintenance branch.
-
-```bash
-npm run release:major:dry       # Preview the next major
-npm run release:rc:dry -- major # Preview its first release candidate
-npm run release:major           # Open the release PR and wait for merge
-```
-
-Choose `patch`, `minor`, `major`, `alpha`, `beta`, or `rc`. Append `:dry` to
-preview the version and branch offline. To continue a prerelease, use the
-same channel without an increment, for example `npm run release:rc`.
-
-[`release-it`](https://github.com/release-it/release-it/blob/main/docs/npm.md)
-updates both npm manifests on a release branch. Merge the PR after checks
-pass. If GitHub auto-merge is enabled, the command queues a squash merge.
-It waits up to 90 minutes and tags the merged commit. The
-[release workflow](.github/workflows/release.yml) publishes to npm using
-trusted publishing and creates the GitHub release. Prereleases use `next`.
-
-If the command stops before tagging, update the base branch after the PR
-merges and run `npm run release:tag`. To retry an existing tag, rerun the
-failed GitHub Actions jobs.
+See the [release instructions](.github/RELEASING.md) for version previews,
+release PRs, npm publishing and recovery.
 
 ## Contributors
 
