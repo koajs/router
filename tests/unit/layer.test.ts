@@ -18,7 +18,6 @@ type TestState = {
 
 type TestContext = RouterContext<TestState> & {
   user?: { name: string };
-  captures?: string[];
 };
 
 describe('Layer', () => {

@@ -2,7 +2,12 @@ import Router, { RouterMiddleware } from '../../src';
 import type { DefaultState, DefaultContext } from 'koa';
 
 // Import Router as type for generic usage
-import type { Router as RouterType } from '../../src';
+import type {
+  Router as RouterType,
+  RouterContext,
+  RouterMethodFunction,
+  UrlOptions
+} from '../../src';
 import type RouterTypeDefault from '../../src';
 
 type Assert<T extends true> = T;
@@ -259,27 +264,23 @@ methodRouter.get(
 );
 
 // ===========================================
-// Test 12: Generic type parameters in route methods
+// Test 12: State and context are specified once per router
 // ===========================================
 
 type ExtendedState = AppState & { timestamp: number };
 type ExtendedContext = AppContext & { trace: (id: string) => void };
+const extendedRouter = new Router<ExtendedState, ExtendedContext>();
 
-methodRouter.get<ExtendedState, ExtendedContext>(
-  '/extended',
-  async (ctx, next) => {
-    type ExtendedCtx = typeof ctx;
-    true as Assert<IsAny<ExtendedCtx> extends false ? true : false>;
-    // Should have both base and extended properties
-    ctx.state.timestamp = Date.now();
-    ctx.state.requestId = 'ext-123';
-    ctx.log('Base log');
-    await next();
-  }
-);
+extendedRouter.get('/extended', async (ctx, next) => {
+  true as Assert<IsAny<typeof ctx> extends false ? true : false>;
+  ctx.state.timestamp = Date.now();
+  ctx.trace(ctx.state.requestId);
+  ctx.log('Base log');
+  await next();
+});
 
 // ===========================================
-// Test 13: Response body type with generic parameter
+// Test 13: Response bodies can be checked at the assignment
 // ===========================================
 
 type CreateUserResponse = {
@@ -288,15 +289,13 @@ type CreateUserResponse = {
   email: string;
 };
 
-methodRouter.post<{}, {}, CreateUserResponse>('/users', async (ctx) => {
-  type BodyCtx = typeof ctx;
-  true as Assert<IsAny<BodyCtx> extends false ? true : false>;
-  // Third generic parameter is for response body type
+methodRouter.post('/users', async (ctx) => {
+  true as Assert<IsAny<typeof ctx> extends false ? true : false>;
   ctx.body = {
     id: '123',
     name: 'John',
     email: 'john@example.com'
-  };
+  } satisfies CreateUserResponse;
 });
 
 // ===========================================
@@ -307,7 +306,11 @@ methodRouter.get(/^\/users\/(\d+)$/, async (ctx) => {
   type RegexCtx = typeof ctx;
   true as Assert<IsAny<RegexCtx> extends false ? true : false>;
   const captures = ctx.captures;
-  captures;
+  if (captures) {
+    // @ts-expect-error Optional groups may have no capture.
+    const value: string = captures[0];
+    value;
+  }
 });
 
 // ===========================================
@@ -329,8 +332,6 @@ true as Assert<IsAny<RoutesType> extends false ? true : false>;
 // ===========================================
 // Test 17: RouterContext type usage
 // ===========================================
-
-import type { RouterContext } from '../../src';
 
 function customHandler(ctx: RouterContext<AppState, AppContext>) {
   type CustomHandlerCtx = typeof ctx;
@@ -452,14 +453,51 @@ methodRouter.get('/type-narrow', async (ctx) => {
 });
 
 // ===========================================
-// Test 26: Type safety with wrong property access (should compile-time error if uncommented)
+// Test 26: Invalid options and unknown verbs must fail type checking
 // ===========================================
 
-// These would cause TypeScript errors if uncommented:
-// methodRouter.get('/wrong-access', async (ctx) => {
-//   ctx.nonExistentProperty; // Error: Property 'nonExistentProperty' does not exist
-//   ctx.request.body; // Error: Property 'body' does not exist (unless @koa/bodyparser types are imported)
-// });
+type AppMethod = RouterMethodFunction<AppState, AppContext>;
+true as Assert<AppRouterNamed['get'] extends AppMethod ? true : false>;
+
+class ChildRouter extends Router<AppState, AppContext> {
+  childOnly = true;
+
+  override get(...args: Parameters<AppRouterNamed['get']>): this {
+    return super.get(...args);
+  }
+
+  override purge(...args: Parameters<AppRouterNamed['purge']>): this {
+    return super.purge(...args);
+  }
+}
+const child = new ChildRouter();
+child.get('/items', (ctx) => ctx.log(ctx.state.requestId)).childOnly;
+child.purge('cache', '/items', (ctx) => ctx.log(ctx.state.requestId)).childOnly;
+child.del('/items', (ctx) => ctx.log(ctx.state.requestId)).childOnly;
+
+new Router({ trailing: false });
+new Router({ delimiter: '.' });
+const matchingOptions = { delimiter: '.' };
+new Router(matchingOptions);
+const urlOptions: UrlOptions = { encodePath: encodeURI };
+Router.url('/a b/:id', { id: 1 }, urlOptions);
+
+const api = new Router({ prefix: '/api' });
+// @ts-expect-error At least one middleware is required.
+api.use();
+// @ts-expect-error A path still needs middleware.
+api.use('/items');
+// @ts-expect-error Only supported HTTP verbs are callable.
+api.gett('/wrong-access', () => {});
+// @ts-expect-error A prefix must be a string.
+new Router({ prefix: 42 });
+// @ts-expect-error The methods option does not install new prototype methods.
+new Router({ methods: ['CUSTOM'] }).custom('/wrong-access', () => {});
+
+methodRouter.get('/wrong-access', (ctx) => {
+  // @ts-expect-error The application context has no such property.
+  ctx.nonExistentProperty;
+});
 
 // ===========================================
 // Test 27: Middleware composition type preservation
