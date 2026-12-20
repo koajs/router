@@ -38,11 +38,21 @@ jobs:
         run: npm run ts:check
       - name: Run test coverage
         run: npm run test:coverage
+      - name: Upload coverage to Codecov
+        if: matrix.node_version == '26'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/lcov.info
+          disable_search: true
       - name: Test release retries
         if: matrix.node_version == '26'
         run: bash tests/release.sh
 
   benchmarks:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.ref_type == 'branch' && !github.event.created && !github.event.deleted)
     runs-on: ubuntu-latest
     steps:
       - name: Check out branch and benchmark scripts
@@ -52,7 +62,7 @@ jobs:
       - name: Check out baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || 'master' }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
           path: .bench-base
           persist-credentials: false
       - name: Setup node
@@ -71,11 +81,18 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm ci --prefix .bench-base --ignore-scripts
-      - name: Benchmark baseline
+      - name: Compare HTTP throughput
+        shell: bash
         env:
-          BENCH_ROUTER: ${{ github.workspace }}/.bench-base/src
-        run: npm run --silent bench > "$RUNNER_TEMP/benchmark-main.txt"
-      - name: Benchmark branch
-        run: npm run --silent bench > "$RUNNER_TEMP/benchmark-branch.txt"
-      - name: Report HTTP throughput
-        run: node --require ts-node/register/transpile-only tests/utils/benchmark.ts "$RUNNER_TEMP/benchmark-main.txt" "$RUNNER_TEMP/benchmark-branch.txt"
+          BENCHMARK_MAX_DROP_PERCENT: ${{ vars.BENCHMARK_MAX_DROP_PERCENT }}
+        run: |
+          baseline="$RUNNER_TEMP/benchmark-main.txt"
+          branch="$RUNNER_TEMP/benchmark-branch.txt"
+          for sample in 1 2 3; do
+            echo "HTTP sample $sample"
+            BENCH_ROUTER="$GITHUB_WORKSPACE/.bench-base/src" npm run --silent bench >> "$baseline"
+            npm run --silent bench >> "$branch"
+          done
+          node --require ts-node/register/transpile-only tests/utils/benchmark.ts "$baseline" "$branch" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check route matching
+        run: npm run bench:match

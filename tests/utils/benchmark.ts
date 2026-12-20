@@ -1,25 +1,43 @@
+import assert from 'node:assert/strict';
 import { log } from 'node:console';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 
-const THROUGHPUT = /^\d+(?:\.\d+)?$/;
+const DECIMAL = /^\d+(?:\.\d+)?$/;
+const baseline = readSamples(process.argv[2]);
+const branch = readSamples(process.argv[3]);
+const change = ((branch.median - baseline.median) / baseline.median) * 100;
+assert.ok(Number.isFinite(change), 'Invalid throughput change');
+const percent = change.toFixed(2);
+const limit = process.env.BENCHMARK_MAX_DROP_PERCENT;
 
-const baseline = readThroughput(process.argv[2]);
-const branch = readThroughput(process.argv[3]);
-const change = ((branch - baseline) / baseline) * 100;
+log('### HTTP throughput (requests/sec)');
+log('| Revision | Samples | Median |');
+log('| --- | --- | ---: |');
+log(`| Baseline | ${baseline.samples} | ${baseline.median} |`);
+log(`| Branch | ${branch.samples} | ${branch.median} |`);
+log(`\nChange: ${percent}%`);
 
-log(`Baseline: ${baseline} requests/sec, branch: ${branch} requests/sec`);
-log(`Change: ${change.toFixed(2)}%`);
+if (limit) {
+  const maxDrop = Number(limit);
+  const validLimit = DECIMAL.test(limit) && maxDrop < 100;
+  assert.ok(validLimit, 'BENCHMARK_MAX_DROP_PERCENT must be in [0, 100)');
+  log(`\nMaximum allowed drop: ${maxDrop}%`);
+  const regression = Number(percent) < -maxDrop;
+  if (regression) process.exitCode = 1;
+}
 
-function readThroughput(file: string): number {
-  const text = readFileSync(file, 'utf8').trim();
-  const rate = Number(text);
-  const hasValidFormat = THROUGHPUT.test(text);
-  const isPositiveRate = Number.isFinite(rate) && rate > 0;
-  const isValidRate = hasValidFormat && isPositiveRate;
-  if (!isValidRate) {
-    const message = `Expected a positive requests/sec measurement in ${file}`;
-    throw new Error(message);
-  }
-  return rate;
+function readSamples(file: string) {
+  const lines = readFileSync(file, 'utf8').trim().split(/\r?\n/);
+  assert.equal(lines.length, 3, `Expected three measurements in ${file}`);
+  const rates = lines.map((line) => {
+    const rate = Number(line);
+    const valid = DECIMAL.test(line) && Number.isFinite(rate) && rate > 0;
+    assert.ok(valid, `Expected a positive requests/sec measurement in ${file}`);
+    return rate;
+  });
+  const samples = rates.join(', ');
+  const [, median] = rates.toSorted((a, b) => a - b);
+  const result = { samples, median };
+  return result;
 }
