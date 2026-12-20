@@ -41,12 +41,16 @@ describe('Production-Ready Nested Routes', () => {
     // ============================================================================
     // Level 1: API Version Router
     // ============================================================================
-    const apiV1Router = new Router({ prefix: '/api/v1' });
+    const apiV1Router = new Router<Koa.DefaultState, ContextWithBody>({
+      prefix: '/api/v1'
+    });
 
     // ============================================================================
     // Level 2: Users Router
     // ============================================================================
-    const usersRouter = new Router({ prefix: '/users' });
+    const usersRouter = new Router<Koa.DefaultState, ContextWithBody>({
+      prefix: '/users'
+    });
 
     usersRouter.get('/', async (ctx: RouterContext) => {
       ctx.body = { users: [{ id: '1', name: 'John' }] };
@@ -59,7 +63,9 @@ describe('Production-Ready Nested Routes', () => {
     // ============================================================================
     // Level 3: User Posts Router
     // ============================================================================
-    const userPostsRouter = new Router({ prefix: '/:userId/posts' });
+    const userPostsRouter = new Router<Koa.DefaultState, ContextWithBody>({
+      prefix: '/:userId/posts'
+    });
 
     userPostsRouter.get('/', async (ctx: RouterContext) => {
       ctx.body = {
@@ -87,7 +93,9 @@ describe('Production-Ready Nested Routes', () => {
     // ============================================================================
     // Level 4: Post Comments Router
     // ============================================================================
-    const postCommentsRouter = new Router({ prefix: '/:postId/comments' });
+    const postCommentsRouter = new Router<Koa.DefaultState, ContextWithBody>({
+      prefix: '/:postId/comments'
+    });
 
     postCommentsRouter.get('/', async (ctx: RouterContext) => {
       ctx.body = {
@@ -118,7 +126,9 @@ describe('Production-Ready Nested Routes', () => {
     // ============================================================================
     // Level 3: User Settings Router
     // ============================================================================
-    const userSettingsRouter = new Router({ prefix: '/:userId/settings' });
+    const userSettingsRouter = new Router<Koa.DefaultState, ContextWithBody>({
+      prefix: '/:userId/settings'
+    });
 
     userSettingsRouter.get('/', async (ctx: RouterContext) => {
       ctx.body = {

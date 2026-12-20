@@ -11,7 +11,7 @@
 import process from 'node:process';
 import Koa from 'koa';
 
-import Router, { RouterContext, RouterMiddleware } from '../src';
+import Router, { RouterContext, RouterMiddleware } from '../../src';
 
 const app = new Koa();
 const router = new Router();
@@ -55,7 +55,6 @@ for (let i = n; i > 0; i--) {
 }
 
 if (process.env.DEBUG) {
-  // eslint-disable-next-line no-console
   console.log('Router debug info:', router);
 }
 

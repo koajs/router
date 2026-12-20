@@ -1,79 +1,77 @@
 import compose from 'koa-compose';
-import HttpError from 'http-errors';
+
+import type { DefaultContext, DefaultState, Middleware, Next } from 'koa';
 
 import Layer from './layer';
-import { getAllHttpMethods, COMMON_HTTP_METHODS } from './utils/http-methods';
 import {
-  applyAllParameterMiddleware,
-  applyParameterMiddlewareToRoute
-} from './utils/parameter-helpers';
-import { compilePathToRegexp } from './utils/path-to-regexp-wrapper';
-import { debug } from './utils/debug';
-import {
+  ALLOW_HEADER,
+  DEBUG_MATCH,
+  DEBUG_REQUEST,
+  DEBUG_ROUTE,
+  DEFAULT_METHODS,
+  HTTP_METHODS,
+  MISSING_ALL_PATH,
+  MISSING_MIDDLEWARE,
   RouterEvents,
-  RouterEventEmitter,
+  TRAILING_SLASH
+} from './constants';
+import {
+  applyParameterMiddleware,
+  cloneMountedLayers,
+  createDecodedPathMatcher,
+  debug,
+  generateUrl,
+  getAllHttpMethods,
+  getAllowedMethods,
+  getDispatchLayers,
+  getLayerOptions,
+  getMethodStatus,
+  getMiddlewarePath,
+  getUnprefixedPath,
+  hasPathParameters,
+  isNestedRouter,
+  isPathArray,
+  matchesHost,
+  matchesLayerHost,
+  methodError,
+  normalizeParameterMiddleware,
+  refreshParameterMiddleware,
   resolveEvent,
-  type RouterEventSelector
-} from './utils/router-events';
-
+  RouterEventEmitter
+} from './utils';
 import type {
-  Middleware,
-  ParameterizedContext,
-  RouterOptions,
-  RouterOptionsWithMethods,
-  RouterMiddleware,
-  RouterParameterMiddleware,
-  RouterContext,
-  RouterParameterContext,
-  MatchResult,
   AllowedMethodsOptions,
+  Host,
+  LayerMatch,
   LayerOptions,
-  RouterWithMethods
+  MatchResult,
+  ParameterHandlers,
+  RouteArguments,
+  RouteName,
+  RoutePath,
+  RouterComposedMiddleware,
+  RouterContext,
+  RouterEventHandler,
+  RouterEventSelector,
+  RouterMiddleware,
+  RouterOptions,
+  RouterParameterMiddleware,
+  RouterVerbs,
+  RoutingContext
 } from './types';
 
-const httpMethods = getAllHttpMethods();
-const MIDDLEWARE_BOUNDARY_PATH = String.raw`(?:\/|$)`;
-const MIDDLEWARE_WILDCARD_PATH = '{/*rest}';
+// Node's HTTP verbs are installed on the prototype below.
+export interface Router<StateT, ContextT> extends RouterVerbs<
+  RouteArguments<StateT, ContextT>
+> {}
 
-// Public instance type and default export type surface.
-// These are intentionally declared in the type namespace (and can reference RouterImpl below).
-export type RouterInstance<
-  StateT = import('koa').DefaultState,
-  ContextT = import('koa').DefaultContext
-> = RouterImplementation<StateT, ContextT>;
-
-export type Router<
-  StateT = import('koa').DefaultState,
-  ContextT = import('koa').DefaultContext
-> = RouterInstance<StateT, ContextT>;
-
-/**
- * Middleware with router property
- */
-type RouterComposedMiddleware<
-  StateT = import('koa').DefaultState,
-  ContextT = import('koa').DefaultContext
-> = Middleware<StateT, ContextT & RouterParameterContext<StateT, ContextT>> & {
-  router?: Router<StateT, ContextT>;
-};
-
-/**
- * @module koa-router
- */
-class RouterImplementation<
-  StateT = import('koa').DefaultState,
-  ContextT = import('koa').DefaultContext
-> {
+export class Router<StateT = DefaultState, ContextT = DefaultContext> {
   opts: RouterOptions;
-  methods: string[];
+  methods: readonly string[];
   exclusive: boolean;
-  params: Record<
-    string,
-    | RouterParameterMiddleware<StateT, ContextT>
-    | RouterParameterMiddleware<StateT, ContextT>[]
-  >;
+  params: Record<string, ParameterHandlers<StateT, ContextT>>;
   stack: Layer<StateT, ContextT>[];
-  host?: string | string[] | RegExp;
+  host?: Host;
 
   /**
    * Event emitter for router lifecycle events (experimental)
@@ -81,6 +79,15 @@ class RouterImplementation<
    */
   private _events: RouterEventEmitter<StateT, ContextT> =
     new RouterEventEmitter();
+
+  /** @internal */
+  private _id: symbol = Symbol('router');
+
+  /** @internal */
+  private _layerMatches = new WeakMap<
+    MatchResult<StateT, ContextT>,
+    LayerMatch<StateT, ContextT>
+  >();
 
   /**
    * Create a new router.
@@ -110,16 +117,8 @@ class RouterImplementation<
    * @constructor
    */
   constructor(options: RouterOptions = {}) {
-    this.opts = options;
-    this.methods = this.opts.methods || [
-      'HEAD',
-      'OPTIONS',
-      'GET',
-      'PUT',
-      'PATCH',
-      'POST',
-      'DELETE'
-    ];
+    this.opts = { ...options };
+    this.methods = this.opts.methods || [...DEFAULT_METHODS];
     this.exclusive = Boolean(this.opts.exclusive);
 
     this.params = {};
@@ -141,9 +140,8 @@ class RouterImplementation<
    * @param args - URL parameters
    * @returns Generated URL
    */
-  static url(path: string | RegExp, ...arguments_: unknown[]): string {
-    const temporaryLayer = new Layer(path, [], () => {});
-    return temporaryLayer.url(...arguments_);
+  static url(path: string, ...arguments_: unknown[]): string {
+    return generateUrl(path, arguments_);
   }
 
   /**
@@ -173,299 +171,59 @@ class RouterImplementation<
    * @param middleware - Middleware functions
    * @returns This router instance
    */
-  use<T = {}, U = {}, B = unknown>(
-    middleware: RouterMiddleware<StateT & T, ContextT & U, B>
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}>(
-    middleware: RouterComposedMiddleware<StateT & T, ContextT & U>
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}, B = unknown>(
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}>(
-    ...middleware: Array<RouterComposedMiddleware<StateT & T, ContextT & U>>
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | string[],
-    middleware: RouterMiddleware<StateT & T, ContextT & U, B>
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}>(
-    path: string | RegExp | string[],
-    middleware: RouterComposedMiddleware<StateT & T, ContextT & U>
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | string[],
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}>(
-    path: string | RegExp | string[],
-    ...middleware: Array<RouterComposedMiddleware<StateT & T, ContextT & U>>
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | string[],
-    m1: RouterMiddleware<StateT & T, ContextT & U, B>,
-    m2:
-      | RouterMiddleware<StateT & T, ContextT & U, B>
-      | RouterComposedMiddleware<StateT & T, ContextT & U>,
-    ...middleware: Array<
-      | RouterMiddleware<StateT & T, ContextT & U, B>
-      | RouterComposedMiddleware<StateT & T, ContextT & U>
-    >
-  ): Router<StateT, ContextT>;
-  use<T = {}, U = {}, B = unknown>(
-    m1: RouterMiddleware<StateT & T, ContextT & U, B>,
-    m2:
-      | RouterMiddleware<StateT & T, ContextT & U, B>
-      | RouterComposedMiddleware<StateT & T, ContextT & U>,
-    ...middleware: Array<
-      | RouterMiddleware<StateT & T, ContextT & U, B>
-      | RouterComposedMiddleware<StateT & T, ContextT & U>
-    >
-  ): Router<StateT, ContextT>;
+  use<T extends RouterMiddleware<StateT, ContextT>[]>(
+    ...middleware: T extends [] ? never : T
+  ): this;
+  use<T extends RouterMiddleware<StateT, ContextT>[]>(
+    path: RoutePath | string[],
+    ...middleware: T extends [] ? never : T
+  ): this;
   use(
-    ...middleware: (
-      | string
-      | RegExp
-      | string[]
-      | RouterMiddleware<StateT, ContextT>
-      | RouterComposedMiddleware<StateT, ContextT>
-    )[]
-  ): Router<StateT, ContextT> {
-    if (this._isPathArray(middleware[0])) {
-      return this._useWithPathArray(middleware);
+    first?: RoutePath | string[] | RouterMiddleware<StateT, ContextT>,
+    ...middleware: RouterMiddleware<StateT, ContextT>[]
+  ): this {
+    if (first === undefined) throw new Error(MISSING_MIDDLEWARE);
+    if (isPathArray(first)) {
+      for (const path of first) this.use(path, ...middleware);
+      return this;
     }
 
-    let explicitPath: string | RegExp | undefined;
+    const hasPath = typeof first === 'string' || first instanceof RegExp;
+    const path = hasPath ? first : undefined;
+    if (!hasPath) middleware.unshift(first);
+    if (middleware.length === 0) throw new Error(MISSING_MIDDLEWARE);
 
-    const hasExplicitPath = this._hasExplicitPath(middleware[0]);
-    if (hasExplicitPath) {
-      explicitPath = middleware.shift() as string | RegExp;
-    }
-
-    if (middleware.length === 0) {
-      throw new Error(
-        'You must provide at least one middleware function to router.use()'
-      );
-    }
-
-    for (const currentMiddleware of middleware) {
-      if (this._isNestedRouter(currentMiddleware)) {
-        this._mountNestedRouter(
-          currentMiddleware as RouterComposedMiddleware<StateT, ContextT>,
-          explicitPath
-        );
-      } else {
-        this._registerMiddleware(
-          currentMiddleware as RouterMiddleware<StateT, ContextT>,
-          explicitPath,
-          hasExplicitPath
-        );
+    for (const handler of middleware) {
+      if (isNestedRouter(handler)) {
+        this._mountNestedRouter(handler.router, path);
+        continue;
       }
+      const target = getMiddlewarePath(path, this.opts);
+      const layer = this.register(target.path, [], handler, target.options);
+      if (layer instanceof Layer) layer.pathless = target.pathless;
     }
-
     return this;
   }
 
-  /**
-   * Check if first argument is an array of paths (all elements must be strings)
-   * @private
-   */
-  private _isPathArray(firstArgument: unknown): firstArgument is string[] {
-    return (
-      Array.isArray(firstArgument) &&
-      firstArgument.length > 0 &&
-      firstArgument.every((item) => typeof item === 'string')
-    );
-  }
-
-  /**
-   * Check if first argument is an explicit path (string or RegExp)
-   * Empty string counts as explicit path to enable param capture
-   * @private
-   */
-  private _hasExplicitPath(firstArgument: unknown): boolean {
-    return typeof firstArgument === 'string' || firstArgument instanceof RegExp;
-  }
-
-  /**
-   * Check if middleware contains a nested router
-   * @private
-   */
-  private _isNestedRouter(
-    middleware: unknown
-  ): middleware is RouterComposedMiddleware<StateT, ContextT> {
-    return (
-      typeof middleware === 'function' &&
-      'router' in middleware &&
-      middleware.router !== undefined
-    );
-  }
-
-  /**
-   * Apply middleware to multiple paths
-   * @private
-   */
-  private _useWithPathArray(middleware: unknown[]): Router<StateT, ContextT> {
-    const pathArray = middleware[0] as string[];
-    const remainingMiddleware = middleware.slice(1);
-
-    for (const singlePath of pathArray) {
-      Reflect.apply(this.use, this, [singlePath, ...remainingMiddleware]);
-    }
-
-    return this;
-  }
-
-  /**
-   * Mount a nested router
-   * @private
-   */
   private _mountNestedRouter(
-    middlewareWithRouter: RouterComposedMiddleware<StateT, ContextT>,
-    mountPath?: string | RegExp
+    router: Router<StateT, ContextT>,
+    mountPath?: RoutePath
   ): void {
-    const nestedRouter = middlewareWithRouter.router!;
+    const layers = cloneMountedLayers(router, this._id);
+    const { prefix } = this.opts;
+    const mountPrefix = typeof mountPath === 'string' ? mountPath : undefined;
+    const mountHasParams = hasPathParameters(mountPath, this.opts);
+    const prefixHasParams = hasPathParameters(prefix, this.opts);
+    const captureParams = mountHasParams || prefixHasParams;
 
-    const clonedRouter = this._cloneRouter(nestedRouter);
-
-    const isMountPathHasParameters = this._hasPathParameters(mountPath);
-    const isRouterPrefixHasParameters = this._hasPathParameters(
-      this.opts.prefix
-    );
-
-    for (
-      let routeIndex = 0;
-      routeIndex < clonedRouter.stack.length;
-      routeIndex++
-    ) {
-      const nestedLayer = clonedRouter.stack[routeIndex];
-      const clonedLayer = this._cloneLayer(nestedLayer);
-
-      if (mountPath && typeof mountPath === 'string') {
-        clonedLayer.setPrefix(mountPath);
-      }
-      if (this.opts.prefix) {
-        clonedLayer.setPrefix(this.opts.prefix);
-      }
-
-      if (
-        clonedLayer.methods.length === 0 &&
-        (isMountPathHasParameters || isRouterPrefixHasParameters)
-      ) {
-        clonedLayer.opts.ignoreCaptures = false;
-      }
-
-      this.stack.push(clonedLayer);
-      clonedRouter.stack[routeIndex] = clonedLayer;
+    for (const layer of layers) {
+      if (mountPrefix) layer.setPrefix(mountPrefix);
+      if (prefix) layer.setPrefix(prefix);
+      const capturePrefix = captureParams && layer.methods.length === 0;
+      if (capturePrefix) layer.opts.ignoreCaptures = false;
+      applyParameterMiddleware(layer, this.params);
+      this.stack.push(layer);
     }
-
-    if (this.params) {
-      this._applyParamMiddlewareToRouter(clonedRouter);
-    }
-  }
-
-  /**
-   * Clone a router instance
-   * @private
-   */
-  private _cloneRouter(
-    sourceRouter: Router<StateT, ContextT>
-  ): Router<StateT, ContextT> {
-    return Object.assign(
-      Object.create(Object.getPrototypeOf(sourceRouter)),
-      sourceRouter,
-      {
-        stack: [...sourceRouter.stack]
-      }
-    );
-  }
-
-  /**
-   * Clone a layer instance (deep clone to avoid shared references)
-   * @private
-   */
-  private _cloneLayer(
-    sourceLayer: Layer<StateT, ContextT>
-  ): Layer<StateT, ContextT> {
-    const cloned = Object.assign(
-      Object.create(Object.getPrototypeOf(sourceLayer)),
-      sourceLayer,
-      {
-        // Deep clone arrays and objects to avoid shared references
-        stack: [...sourceLayer.stack],
-        methods: [...sourceLayer.methods],
-        paramNames: [...sourceLayer.paramNames],
-        opts: { ...sourceLayer.opts }
-      }
-    ) as Layer<StateT, ContextT>;
-
-    return cloned;
-  }
-
-  /**
-   * Apply this router's param middleware to a nested router
-   * @private
-   */
-  private _applyParamMiddlewareToRouter(
-    targetRouter: Router<StateT, ContextT>
-  ): void {
-    const parameterNames = Object.keys(this.params);
-
-    for (const parameterName of parameterNames) {
-      const parameterMiddleware = this.params[parameterName];
-      applyParameterMiddlewareToRoute<StateT, ContextT>(
-        targetRouter,
-        parameterName,
-        parameterMiddleware
-      );
-    }
-  }
-
-  /**
-   * Register regular middleware (not nested router)
-   * @private
-   */
-  private _registerMiddleware(
-    middleware: RouterMiddleware<StateT, ContextT>,
-    explicitPath?: string | RegExp,
-    hasExplicitPath?: boolean
-  ): void {
-    const isPrefixHasParameters = this._hasPathParameters(this.opts.prefix);
-
-    const effectiveExplicitPath = (() => {
-      if (explicitPath !== undefined) return explicitPath;
-      if (isPrefixHasParameters) return '';
-      return;
-    })();
-
-    const isEffectiveHasExplicitPath =
-      hasExplicitPath || (explicitPath === undefined && isPrefixHasParameters);
-
-    const { path: middlewarePath, pathAsRegExp } =
-      this._determineMiddlewarePath(effectiveExplicitPath);
-
-    let finalPath: string | RegExp = middlewarePath;
-    let isUsePathToRegexp = pathAsRegExp;
-
-    const isRootPath = isEffectiveHasExplicitPath && middlewarePath === '/';
-
-    if (isEffectiveHasExplicitPath && typeof middlewarePath === 'string') {
-      finalPath = middlewarePath;
-      isUsePathToRegexp = false;
-    }
-
-    const ignoreWildcardParameter =
-      effectiveExplicitPath === '' &&
-      middlewarePath === MIDDLEWARE_WILDCARD_PATH
-        ? 'rest'
-        : undefined;
-
-    this.register(finalPath, [], middleware, {
-      end: isRootPath,
-      ignoreCaptures: !isEffectiveHasExplicitPath && !isPrefixHasParameters,
-      ignoreWildcardParameter,
-      pathAsRegExp: isUsePathToRegexp
-    });
   }
 
   /**
@@ -482,82 +240,22 @@ class RouterImplementation<
    * @returns This router instance
    */
   prefix(prefixPath: string): Router<StateT, ContextT> {
-    this._updatePrefix(prefixPath);
+    const previous = this.opts.prefix;
+    const prefix = prefixPath.replace(TRAILING_SLASH, '');
+    const captureParams = hasPathParameters(prefix, this.opts);
+    const refreshParams =
+      captureParams || hasPathParameters(previous, this.opts);
+    this.opts.prefix = prefix;
+
+    for (const layer of this.stack) {
+      const isMiddleware = layer.methods.length === 0;
+      layer.path = getUnprefixedPath(layer.path, previous, isMiddleware);
+      layer.setPrefix(prefix);
+      const capturePrefix = isMiddleware && captureParams;
+      if (capturePrefix) layer.opts.ignoreCaptures = false;
+      if (refreshParams) refreshParameterMiddleware(layer, this.params);
+    }
     return this;
-  }
-
-  private _determineMiddlewarePath(explicitPath?: string | RegExp): {
-    path: string | RegExp;
-    pathAsRegExp: boolean;
-  } {
-    if (explicitPath === '') {
-      return { path: MIDDLEWARE_WILDCARD_PATH, pathAsRegExp: false };
-    }
-    if (explicitPath === undefined) {
-      return { path: MIDDLEWARE_BOUNDARY_PATH, pathAsRegExp: true };
-    }
-
-    const isPathAsRegExp = typeof explicitPath !== 'string';
-    return { path: explicitPath, pathAsRegExp: isPathAsRegExp };
-  }
-
-  private _hasPathParameters(path: string | RegExp = ''): boolean {
-    if (typeof path !== 'string' || !path) return false;
-
-    const { keys } = compilePathToRegexp(path, this.opts);
-    return keys.length > 0;
-  }
-
-  private _updatePrefix(currentPrefix: string): void {
-    const previousPrefix = this.opts.prefix || '';
-    const normalizedPrefix = currentPrefix.replace(/\/$/, '');
-    const isPrefixHasParameters = this._hasPathParameters(normalizedPrefix);
-
-    this.opts.prefix = normalizedPrefix;
-
-    for (const route of this.stack) {
-      this._updateRoutePrefix(route, previousPrefix);
-      this._updateRouteCaptureOptions(route, isPrefixHasParameters);
-    }
-  }
-
-  private _getUnprefixedPath(
-    route: Readonly<Layer<StateT, ContextT>>,
-    previousPrefix: string
-  ): string | RegExp {
-    if (typeof route.path !== 'string' || !previousPrefix) return route.path;
-
-    const prefixedMiddlewarePaths = new Set([
-      previousPrefix + MIDDLEWARE_BOUNDARY_PATH,
-      previousPrefix + MIDDLEWARE_WILDCARD_PATH
-    ]);
-    const stripBoundary = previousPrefix + '/';
-    const isExactPrefix = route.path === previousPrefix;
-    const hasPrefixBoundary = route.path.startsWith(stripBoundary);
-    const isPathlessMiddleware =
-      route.methods.length === 0 && prefixedMiddlewarePaths.has(route.path);
-    const hasReplaceablePrefix =
-      isExactPrefix || hasPrefixBoundary || isPathlessMiddleware;
-    if (!hasReplaceablePrefix) return route.path;
-
-    return route.path.slice(previousPrefix.length) || '/';
-  }
-
-  private _updateRoutePrefix(
-    route: Layer<StateT, ContextT>,
-    previousPrefix: string
-  ): void {
-    route.path = this._getUnprefixedPath(route, previousPrefix);
-    route.setPrefix(this.opts.prefix || '');
-  }
-
-  private _updateRouteCaptureOptions(
-    route: Layer<StateT, ContextT>,
-    isPrefixHasParameters: boolean
-  ): void {
-    if (route.methods.length === 0 && isPrefixHasParameters) {
-      route.opts.ignoreCaptures = false;
-    }
   }
 
   /**
@@ -566,133 +264,66 @@ class RouterImplementation<
    * @returns Router middleware
    */
   middleware(): RouterComposedMiddleware<StateT, ContextT> {
-    const dispatchMiddleware = function (
-      this: Router<StateT, ContextT>,
-      context: ParameterizedContext<
-        StateT,
-        ContextT & RouterParameterContext<StateT, ContextT>
-      >,
-      next: () => Promise<unknown>
-    ) {
-      debug('%s %s', context.method, context.path);
-
-      if (!this.matchHost(context.host)) {
-        return next();
-      }
-
-      // TODO: implement 'dispatch' event — fires on every request after host check,
-      // before route matching. Useful for metrics and per-router request logging.
-      // When implementing: add RouterEvents.Dispatch to RouterEvents in router-events.ts,
-      // then call: this._events.emit(RouterEvents.Dispatch, context, next).
+    const dispatch = (
+      context: RoutingContext<StateT, ContextT>,
+      next: Next
+    ) => {
+      debug(DEBUG_REQUEST, context.method, context.path);
+      if (!this.matchHost(context.host)) return next();
 
       const requestPath = this._getRequestPath(context);
+      const match = this.match(requestPath, context.method, context.host ?? '');
+      this._setRouterContext(context, match);
 
-      const matchResult = this.match(requestPath, context.method);
-
-      this._storeMatchedRoutes(context, matchResult);
-      context.router = this;
-
-      (context as RouterContext<StateT, ContextT>).routeMatched =
-        matchResult.route;
-
-      if (!matchResult.route) {
-        // TODO: implement 'method-not-allowed' event — fires when matchResult.path.length > 0
-        // (path matched but no layer had a matching HTTP method).
-        // When implementing: add RouterEvents.MethodNotAllowed to RouterEvents in router-events.ts,
-        // then call: this._events.emit(RouterEvents.MethodNotAllowed, context, next).
-
-        return this._events.emit(
-          RouterEvents.NotFound,
-          context as RouterContext<StateT, ContextT>,
-          next
-        );
+      if (!match.route) {
+        return this._events.emit(RouterEvents.NotFound, context, next);
       }
 
-      // TODO: implement 'match' event — fires after a route is matched, before handlers
-      // run. ctx._matchedRoute is already set at this point. Useful for tracing.
-      // When implementing: add RouterEvents.Match to RouterEvents in router-events.ts,
-      // then call: this._events.emit(RouterEvents.Match, context, () => Promise.resolve()).
-
-      const matchedLayers = matchResult.pathAndMethod;
-      this._setMatchedRouteInfo(context, matchedLayers);
-
-      const middlewareChain = this._buildMiddlewareChain(
-        matchedLayers,
-        requestPath
+      const chain = this._buildMiddlewareChain(
+        match.pathAndMethod,
+        requestPath,
+        this._layerMatches.get(match)
       );
-      return compose(middlewareChain)(
-        context as RouterContext<StateT, ContextT>,
-        next
-      );
-    }.bind(this);
+      return compose(chain)(context as RouterContext<StateT, ContextT>, next);
+    };
 
-    (dispatchMiddleware as RouterComposedMiddleware<StateT, ContextT>).router =
-      this;
-    return dispatchMiddleware as RouterComposedMiddleware<StateT, ContextT>;
+    return Object.assign(dispatch, { router: this });
   }
 
   /**
    * Get the request path to use for routing
    * @private
    */
-  private _getRequestPath(
-    context: ParameterizedContext<
-      StateT,
-      ContextT & RouterParameterContext<StateT, ContextT>
-    >
-  ): string {
-    const context_ = context as RouterContext<StateT, ContextT>;
+  private _getRequestPath(context: RoutingContext<StateT, ContextT>): string {
+    const routerPath =
+      typeof context.routerPath === 'string' ? context.routerPath : '';
     return (
       this.opts.routerPath ||
-      context_.newRouterPath ||
-      context_.path ||
-      context_.routerPath ||
-      ''
+      context.newRouterPath ||
+      context.path ||
+      routerPath
     );
   }
 
-  /**
-   * Store matched routes on context
-   * @private
-   */
-  private _storeMatchedRoutes(
-    context: ParameterizedContext<
-      StateT,
-      ContextT & RouterParameterContext<StateT, ContextT>
-    >,
+  private _setRouterContext(
+    context: RoutingContext<StateT, ContextT>,
     matchResult: MatchResult<StateT, ContextT>
   ): void {
-    const context_ = context as RouterContext<StateT, ContextT>;
-    if (context_.matched) {
-      context_.matched.push(...matchResult.path);
+    if (context.matched) {
+      context.matched.push(...matchResult.path);
     } else {
-      context_.matched = matchResult.path;
+      context.matched = matchResult.path;
     }
-  }
+    context.router = this;
+    context.routeMatched = matchResult.route;
+    if (!matchResult.route) return;
 
-  /**
-   * Set matched route information on context
-   * @private
-   */
-  private _setMatchedRouteInfo(
-    context: ParameterizedContext<
-      StateT,
-      ContextT & RouterParameterContext<StateT, ContextT>
-    >,
-    matchedLayers: Layer<StateT, ContextT>[]
-  ): void {
-    const context_ = context as RouterContext<StateT, ContextT>;
-    const routeLayer = matchedLayers
-      .toReversed()
-      .find((layer) => layer.methods.length > 0);
-
-    if (routeLayer) {
-      context_._matchedRoute = routeLayer.path as string;
-
-      if (routeLayer.name) {
-        context_._matchedRouteName = routeLayer.name;
-      }
-    }
+    const route = matchResult.pathAndMethod.findLast(
+      (layer) => layer.methods.length > 0
+    );
+    if (!route) return;
+    context._matchedRoute = route.path;
+    if (route.name) context._matchedRouteName = route.name;
   }
 
   /**
@@ -701,69 +332,53 @@ class RouterImplementation<
    */
   private _buildMiddlewareChain(
     matchedLayers: Layer<StateT, ContextT>[],
-    requestPath: string
+    requestPath: string,
+    layerMatch: LayerMatch<StateT, ContextT> = {}
   ): RouterMiddleware<StateT, ContextT>[] {
-    let layersToExecute: Layer<StateT, ContextT>[];
-    let chosenLayer: Layer<StateT, ContextT> | undefined;
-    if (this.exclusive) {
-      const routeLayers = matchedLayers.filter(
-        (layer) => layer.methods.length > 0
-      );
-      if (this.opts.exclusive === 'specificity') {
-        for (const layer of routeLayers) {
-          if (
-            !chosenLayer ||
-            layer.paramNames.length < chosenLayer.paramNames.length
-          ) {
-            chosenLayer = layer;
-          }
-        }
-      } else {
-        chosenLayer = routeLayers.at(-1);
-      }
+    const dispatch = getDispatchLayers(this, matchedLayers, layerMatch);
+    const chain: RouterMiddleware<StateT, ContextT>[] = [];
+    for (const layer of dispatch.layers) {
+      const isForced = dispatch.forced?.has(layer);
+      const handlers = isForced
+        ? layer.stack.filter(
+            (handler) => !('param' in handler && '_originalFn' in handler)
+          )
+        : layer.stack;
 
-      layersToExecute = matchedLayers.filter(
-        (layer) => layer.methods.length === 0 || layer === chosenLayer
-      );
-    } else {
-      layersToExecute = matchedLayers;
+      const prepare: RouterMiddleware<StateT, ContextT> = (context, next) => {
+        const needsPrefix =
+          layer.pathless && !isForced && layer.paramNames.length > 0;
+        const route = needsPrefix ? dispatch.routeFor(layer) : undefined;
+        const prefix = typeof route?.path === 'string' ? route : undefined;
+        const decoded = prefix
+          ? undefined
+          : layerMatch.decodedPaths?.get(layer);
+        const path = decoded?.path ?? requestPath;
+        context.captures = isForced ? [] : layer.captures(path, prefix);
+        context.request.params = layer.params(
+          requestPath,
+          context.captures || [],
+          context.params,
+          decoded?.isDecoded
+        );
+        context.params = context.request.params;
+        this._setLayerInfo(context, dispatch.chosen ?? layer);
+        return next();
+      };
+      chain.push(prepare, ...handlers);
     }
+    return chain;
+  }
 
-    const middlewareChain: RouterMiddleware<StateT, ContextT>[] = [];
-
-    for (const layer of layersToExecute) {
-      const metadataLayer = chosenLayer ?? layer;
-      middlewareChain.push(
-        (
-          context: ParameterizedContext<
-            StateT,
-            ContextT & RouterParameterContext<StateT, ContextT>
-          >,
-          next: () => Promise<unknown>
-        ) => {
-          const routerContext = context as RouterContext<StateT, ContextT>;
-          routerContext.captures = layer.captures(requestPath);
-          routerContext.request.params = layer.params(
-            requestPath,
-            routerContext.captures || [],
-            routerContext.params
-          );
-          routerContext.params = routerContext.request.params;
-          routerContext.routerPath = metadataLayer.path as string;
-          routerContext.routerName = metadataLayer.name || undefined;
-          routerContext._matchedRoute = metadataLayer.path as string;
-
-          if (this.exclusive || metadataLayer.name) {
-            routerContext._matchedRouteName = metadataLayer.name || undefined;
-          }
-
-          return next();
-        },
-        ...(layer.stack as RouterMiddleware<StateT, ContextT>[])
-      );
-    }
-
-    return middlewareChain;
+  private _setLayerInfo(
+    context: RouterContext<StateT, ContextT>,
+    layer: Layer<StateT, ContextT>
+  ): void {
+    context.routerPath = layer.path;
+    context.routerName = layer.name || undefined;
+    context._matchedRoute = layer.path;
+    const updateName = this.exclusive || layer.name;
+    if (updateName) context._matchedRouteName = layer.name || undefined;
   }
 
   routes(): RouterComposedMiddleware<StateT, ContextT> {
@@ -817,7 +432,7 @@ class RouterImplementation<
    */
   on(
     event: RouterEventSelector,
-    handler: RouterMiddleware<StateT, ContextT>
+    handler: RouterEventHandler<StateT, ContextT>
   ): Router<StateT, ContextT> {
     this._events.register(resolveEvent(event), handler);
     return this;
@@ -864,135 +479,23 @@ class RouterImplementation<
    */
   allowedMethods(
     options: AllowedMethodsOptions = {}
-  ): RouterMiddleware<StateT, ContextT> {
-    const implementedMethods = this.methods;
+  ): Middleware<StateT, ContextT> {
+    const implemented = this.methods;
+    return async (context: RoutingContext<StateT, ContextT>, next) => {
+      await next();
+      const unanswered = !context.status || context.status === 404;
+      if (!context.matched || !unanswered) return;
 
-    return (
-      context: ParameterizedContext<
-        StateT,
-        ContextT & RouterParameterContext<StateT, ContextT>
-      >,
-      next: () => Promise<unknown>
-    ) => {
-      const routerContext = context as RouterContext<StateT, ContextT>;
-      return next().then(() => {
-        if (!this._shouldProcessAllowedMethods(routerContext)) {
-          return;
-        }
+      const allowed = getAllowedMethods(context.matched);
+      const method = context.method.toUpperCase();
+      const status = getMethodStatus(method, implemented, allowed);
+      if (!status) return;
+      if (options.throw && status !== 200) throw methodError(status, options);
 
-        // Safe access since _shouldProcessAllowedMethods validates matched exists
-        const matchedRoutes = routerContext.matched || [];
-        const allowedMethods = this._collectAllowedMethods(matchedRoutes);
-        const allowedMethodsList = Object.keys(allowedMethods);
-
-        // Normalize method to uppercase for comparison
-        const requestMethod = context.method.toUpperCase();
-        if (!implementedMethods.includes(requestMethod)) {
-          this._handleNotImplemented(
-            routerContext,
-            allowedMethodsList,
-            options
-          );
-          return;
-        }
-
-        if (requestMethod === 'OPTIONS' && allowedMethodsList.length > 0) {
-          this._handleOptionsRequest(routerContext, allowedMethodsList);
-          return;
-        }
-
-        if (allowedMethodsList.length > 0 && !allowedMethods[requestMethod]) {
-          this._handleMethodNotAllowed(
-            routerContext,
-            allowedMethodsList,
-            options
-          );
-        }
-      });
+      context.status = status;
+      if (status === 200) context.body = '';
+      context.set(ALLOW_HEADER, allowed.join(', '));
     };
-  }
-
-  /**
-   * Check if we should process allowed methods
-   * @private
-   */
-  private _shouldProcessAllowedMethods(
-    context: RouterContext<StateT, ContextT>
-  ): boolean {
-    return !!(context.matched && (!context.status || context.status === 404));
-  }
-
-  /**
-   * Collect all allowed methods from matched routes
-   * @private
-   */
-  private _collectAllowedMethods(
-    matchedRoutes: Layer<StateT, ContextT>[]
-  ): Record<string, string> {
-    const allowedMethods: Record<string, string> = {};
-
-    for (const route of matchedRoutes) {
-      for (const method of route.methods) {
-        allowedMethods[method] = method;
-      }
-    }
-
-    return allowedMethods;
-  }
-
-  /**
-   * Handle 501 Not Implemented response
-   * @private
-   */
-  private _handleNotImplemented(
-    context: RouterContext<StateT, ContextT>,
-    allowedMethodsList: string[],
-    options: AllowedMethodsOptions
-  ): void {
-    if (options.throw) {
-      const error =
-        typeof options.notImplemented === 'function'
-          ? options.notImplemented()
-          : new HttpError.NotImplemented();
-      throw error;
-    }
-
-    context.status = 501;
-    context.set('Allow', allowedMethodsList.join(', '));
-  }
-
-  /**
-   * Handle OPTIONS request
-   * @private
-   */
-  private _handleOptionsRequest(
-    context: RouterContext<StateT, ContextT>,
-    allowedMethodsList: string[]
-  ): void {
-    context.status = 200;
-    context.body = '';
-    context.set('Allow', allowedMethodsList.join(', '));
-  }
-
-  /**
-   * Handle 405 Method Not Allowed response
-   * @private
-   */
-  private _handleMethodNotAllowed(
-    context: RouterContext<StateT, ContextT>,
-    allowedMethodsList: string[],
-    options: AllowedMethodsOptions
-  ): void {
-    if (options.throw) {
-      const error =
-        typeof options.methodNotAllowed === 'function'
-          ? options.methodNotAllowed()
-          : new HttpError.MethodNotAllowed();
-      throw error;
-    }
-
-    context.status = 405;
-    context.set('Allow', allowedMethodsList.join(', '));
   }
 
   /**
@@ -1001,51 +504,8 @@ class RouterImplementation<
    * @param args - Route arguments (name, path, middleware)
    * @returns This router instance
    */
-  all<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  all<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  all(...arguments_: unknown[]): Router<StateT, ContextT> {
-    let name: string | undefined;
-    let path: string | RegExp | string[];
-    let middleware: RouterMiddleware<StateT, ContextT>[];
-
-    if (
-      arguments_.length >= 2 &&
-      (typeof arguments_[1] === 'string' || arguments_[1] instanceof RegExp)
-    ) {
-      name = arguments_[0] as string;
-      path = arguments_[1] as string | RegExp;
-      middleware = arguments_.slice(2) as RouterMiddleware<StateT, ContextT>[];
-    } else {
-      name = undefined;
-      path = arguments_[0] as string | RegExp | string[];
-      middleware = arguments_.slice(1) as RouterMiddleware<StateT, ContextT>[];
-    }
-
-    if (
-      typeof path !== 'string' &&
-      !(path instanceof RegExp) &&
-      (!Array.isArray(path) || path.length === 0)
-    )
-      throw new Error('You have to provide a path when adding an all handler');
-
-    const routeOptions: LayerOptions = {
-      name,
-      pathAsRegExp: path instanceof RegExp
-    };
-
-    this.register(path, httpMethods, middleware, {
-      ...this.opts,
-      ...routeOptions
-    });
-
-    return this;
+  all(...args: RouteArguments<StateT, ContextT>) {
+    return this._registerMethod('all', ...args);
   }
 
   /**
@@ -1071,47 +531,23 @@ class RouterImplementation<
    * @param code - HTTP status code (default: 301)
    * @returns This router instance
    */
-  redirect(
-    source: string | symbol,
-    destination: string | symbol,
-    code?: number
-  ): Router<StateT, ContextT> {
-    let resolvedSource: string = source as string;
-    let resolvedDestination: string = destination as string;
+  redirect(source: RouteName, destination: RouteName, code?: number): this {
+    const from = this._redirectPath(source);
+    const external =
+      typeof destination === 'string' && destination.includes('://');
+    const to = external ? destination : this._redirectPath(destination);
 
-    if (
-      typeof source === 'symbol' ||
-      (typeof source === 'string' && source[0] !== '/')
-    ) {
-      const sourceUrl = this.url(source as string);
-      if (sourceUrl instanceof Error) throw sourceUrl;
-      resolvedSource = sourceUrl;
-    }
+    return this.all(from, (context) => {
+      context.redirect(to);
+      context.status = code || 301;
+    });
+  }
 
-    if (
-      typeof destination === 'symbol' ||
-      (typeof destination === 'string' &&
-        destination[0] !== '/' &&
-        !destination.includes('://'))
-    ) {
-      const destinationUrl = this.url(destination as string);
-      if (destinationUrl instanceof Error) throw destinationUrl;
-      resolvedDestination = destinationUrl;
-    }
-
-    const result = this.all(
-      resolvedSource,
-      (
-        context: ParameterizedContext<
-          StateT,
-          ContextT & RouterParameterContext<StateT, ContextT>
-        >
-      ) => {
-        context.redirect(resolvedDestination);
-        context.status = code || 301;
-      }
-    );
-    return result as Router<StateT, ContextT>;
+  private _redirectPath(value: RouteName): string {
+    if (typeof value === 'string' && value.startsWith('/')) return value;
+    const path = this.url(value);
+    if (path instanceof Error) throw path;
+    return path;
   }
 
   /**
@@ -1125,82 +561,33 @@ class RouterImplementation<
    * @private
    */
   register(
-    path: string | RegExp | string[],
+    path: RoutePath | RoutePath[],
     methods: string[],
     middleware:
-      RouterMiddleware<StateT, ContextT> | RouterMiddleware<StateT, ContextT>[],
+      | RouterMiddleware<StateT, ContextT>
+      | RouterMiddleware<StateT, ContextT>[],
     additionalOptions: LayerOptions = {}
   ): Layer<StateT, ContextT> | Router<StateT, ContextT> {
-    const mergedOptions = { ...this.opts, ...additionalOptions };
-
+    const options = { ...this.opts, ...additionalOptions };
     if (Array.isArray(path)) {
-      return this._registerMultiplePaths(
-        path,
-        methods,
-        middleware,
-        mergedOptions
-      );
+      for (const item of path)
+        this.register(item, methods, middleware, options);
+      return this;
     }
 
-    const routeLayer = this._createRouteLayer(
+    const layerOptions = getLayerOptions(options);
+    const layer = new Layer<StateT, ContextT>(
       path,
       methods,
       middleware,
-      mergedOptions
+      layerOptions
     );
-
-    if (this.opts.prefix) {
-      routeLayer.setPrefix(this.opts.prefix);
-    }
-
-    applyAllParameterMiddleware<StateT, ContextT>(routeLayer, this.params);
-
-    this.stack.push(routeLayer);
-
-    debug('defined route %s %s', routeLayer.methods, routeLayer.path);
-
-    return routeLayer;
-  }
-
-  /**
-   * Register multiple paths with the same configuration
-   * @private
-   */
-  private _registerMultiplePaths(
-    pathArray: string[],
-    methods: string[],
-    middleware:
-      RouterMiddleware<StateT, ContextT> | RouterMiddleware<StateT, ContextT>[],
-    options: LayerOptions
-  ): Router<StateT, ContextT> {
-    for (const singlePath of pathArray) {
-      this.register.call(this, singlePath, methods, middleware, options);
-    }
-
-    return this;
-  }
-
-  /**
-   * Create a route layer with given configuration
-   * @private
-   */
-  private _createRouteLayer(
-    path: string | RegExp,
-    methods: string[],
-    middleware:
-      RouterMiddleware<StateT, ContextT> | RouterMiddleware<StateT, ContextT>[],
-    options: LayerOptions
-  ): Layer<StateT, ContextT> {
-    return new Layer<StateT, ContextT>(path, methods, middleware, {
-      end: options.end === false ? options.end : true,
-      name: options.name,
-      sensitive: options.sensitive || false,
-      strict: options.strict || false,
-      prefix: options.prefix || '',
-      ignoreCaptures: options.ignoreCaptures,
-      ignoreWildcardParameter: options.ignoreWildcardParameter,
-      pathAsRegExp: options.pathAsRegExp
-    });
+    if (this.opts.prefix) layer.setPrefix(this.opts.prefix);
+    applyParameterMiddleware(layer, this.params);
+    layer.routers = [this._id];
+    this.stack.push(layer);
+    debug(DEBUG_ROUTE, layer.methods, layer.path);
+    return layer;
   }
 
   /**
@@ -1209,7 +596,7 @@ class RouterImplementation<
    * @param name - Route name
    * @returns Matched layer or false
    */
-  route(name: string): Layer<StateT, ContextT> | false {
+  route(name: RouteName): Layer<StateT, ContextT> | false {
     const matchingRoute = this.stack.find((route) => route.name === name);
     return matchingRoute || false;
   }
@@ -1246,11 +633,10 @@ class RouterImplementation<
    * @param args - URL parameters
    * @returns Generated URL or Error
    */
-  url(name: string, ...arguments_: unknown[]): string | Error {
+  url(name: RouteName, ...arguments_: unknown[]): string | Error {
     const route = this.route(name);
     if (route) return route.url(...arguments_);
 
-    // eslint-disable-next-line unicorn/no-useless-coercion
     return new Error(`No route found for name: ${String(name)}`);
   }
 
@@ -1259,39 +645,53 @@ class RouterImplementation<
    *
    * @param path - Request path
    * @param method - HTTP method
+   * @param host - Request host
    * @returns Match result with matched layers
    * @private
    */
-  match(path: string, method: string): MatchResult<StateT, ContextT> {
-    const matchResult: MatchResult<StateT, ContextT> = {
+  match(
+    path: string,
+    method: string,
+    host?: string
+  ): MatchResult<StateT, ContextT> {
+    const result: MatchResult<StateT, ContextT> = {
       path: [],
       pathAndMethod: [],
       route: false
     };
-
-    // Normalize method to uppercase for consistent comparison
+    const meta: LayerMatch<StateT, ContextT> = {};
     const normalizedMethod = method.toUpperCase();
+    const matchesDecoded = path.includes('%')
+      ? createDecodedPathMatcher(path, meta)
+      : undefined;
 
     for (const layer of this.stack) {
-      debug('test %s %s', layer.path, layer.regexp);
+      debug(DEBUG_MATCH, layer.path, layer.regexp);
+      const isMiddleware = layer.methods.length === 0;
+      const rejected = !isMiddleware && !matchesLayerHost(layer.hosts, host);
+      if (rejected) continue;
 
-      if (layer.match(path)) {
-        matchResult.path.push(layer);
-
-        const isMiddleware = layer.methods.length === 0;
-        const isMatchesMethod = layer.methods.includes(normalizedMethod);
-
-        if (isMiddleware || isMatchesMethod) {
-          matchResult.pathAndMethod.push(layer);
-
-          if (layer.methods.length > 0) {
-            matchResult.route = true;
-          }
+      const matches =
+        layer.match(path) || (isMiddleware && matchesDecoded?.(layer));
+      if (!matches) {
+        if (layer.pathless) {
+          meta.unmatchedMiddleware ??= [];
+          meta.unmatchedMiddleware.push(layer);
         }
+        continue;
       }
+
+      result.path.push(layer);
+      const matchesMethod =
+        isMiddleware || layer.methods.includes(normalizedMethod);
+      if (!matchesMethod) continue;
+      result.pathAndMethod.push(layer);
+      if (!isMiddleware) result.route = true;
     }
 
-    return matchResult;
+    const hasMetadata = meta.unmatchedMiddleware || meta.decodedPaths;
+    if (hasMetadata) this._layerMatches.set(result, meta);
+    return result;
   }
 
   /**
@@ -1300,29 +700,7 @@ class RouterImplementation<
    * @returns Whether host matches
    */
   matchHost(input?: string): boolean {
-    const { host } = this;
-
-    if (!host) {
-      return true;
-    }
-
-    if (!input) {
-      return false;
-    }
-
-    if (typeof host === 'string') {
-      return input === host;
-    }
-
-    if (Array.isArray(host)) {
-      return host.includes(input);
-    }
-
-    if (host instanceof RegExp) {
-      return host.test(input);
-    }
-
-    return false;
+    return matchesHost(this.host, input);
   }
 
   /**
@@ -1358,19 +736,11 @@ class RouterImplementation<
     parameter: string,
     middleware: RouterParameterMiddleware<StateT, ContextT>
   ): Router<StateT, ContextT> {
-    if (!this.params[parameter]) {
-      this.params[parameter] = [];
-    }
-
-    if (!Array.isArray(this.params[parameter])) {
-      this.params[parameter] = [
-        this.params[parameter] as RouterParameterMiddleware<StateT, ContextT>
-      ];
-    }
-
-    (
-      this.params[parameter] as RouterParameterMiddleware<StateT, ContextT>[]
-    ).push(middleware);
+    const registered = Object.hasOwn(this.params, parameter);
+    const existing = registered ? this.params[parameter] : undefined;
+    const handlers = normalizeParameterMiddleware(existing);
+    handlers.push(middleware);
+    this.params[parameter] = handlers;
 
     for (const route of this.stack) {
       route.param(parameter, middleware);
@@ -1385,264 +755,58 @@ class RouterImplementation<
    */
   _registerMethod(
     method: string,
-    ...arguments_: unknown[]
-  ): Router<StateT, ContextT> {
-    let name: string | undefined;
-    let path: string | RegExp | string[];
-    let middleware: RouterMiddleware<StateT, ContextT>[];
-
-    if (
-      arguments_.length >= 2 &&
-      (typeof arguments_[1] === 'string' || arguments_[1] instanceof RegExp)
-    ) {
-      name = arguments_[0] as string;
-      path = arguments_[1] as string | RegExp;
-      middleware = arguments_.slice(2) as RouterMiddleware<StateT, ContextT>[];
-    } else {
-      name = undefined;
-      path = arguments_[0] as string | RegExp | string[];
-      middleware = arguments_.slice(1) as RouterMiddleware<StateT, ContextT>[];
-    }
-
-    if (
-      typeof path !== 'string' &&
-      !(path instanceof RegExp) &&
-      (!Array.isArray(path) || path.length === 0)
-    )
+    ...args: RouteArguments<StateT, ContextT>
+  ): this {
+    const [first, second] = args;
+    const named = typeof second === 'string' || second instanceof RegExp;
+    const name = named ? (first as RouteName) : undefined;
+    const path = named ? second : first;
+    const validPath =
+      typeof path === 'string' ||
+      path instanceof RegExp ||
+      (Array.isArray(path) && path.length > 0);
+    if (!validPath) {
+      if (method === 'all') throw new Error(MISSING_ALL_PATH);
       throw new Error(
         `You have to provide a path when adding a ${method} handler`
       );
+    }
 
-    const options: LayerOptions = {
-      name,
-      pathAsRegExp: path instanceof RegExp
-    };
-
-    this.register(path, [method], middleware, {
+    const middleware = args.slice(named ? 2 : 1) as RouterMiddleware<
+      StateT,
+      ContextT
+    >[];
+    const methods = method === 'all' ? httpMethods : [method];
+    const pathAsRegExp = path instanceof RegExp;
+    this.register(path, methods, middleware, {
       ...this.opts,
-      ...options
+      name,
+      pathAsRegExp
     });
     return this;
   }
 
-  /**
-   * HTTP GET method
-   */
-  get<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  get<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  get(...arguments_: unknown[]): Router<StateT, ContextT> {
-    return this._registerMethod('get', ...arguments_);
+  del(...args: RouteArguments<StateT, ContextT>) {
+    return this.delete(...args);
   }
-
-  /**
-   * HTTP POST method
-   */
-  post<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  post<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  post(...arguments_: unknown[]): Router<StateT, ContextT> {
-    return this._registerMethod('post', ...arguments_);
-  }
-
-  /**
-   * HTTP PUT method
-   */
-  put<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  put<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  put(...arguments_: unknown[]): Router<StateT, ContextT> {
-    return this._registerMethod('put', ...arguments_);
-  }
-
-  /**
-   * HTTP PATCH method
-   */
-  patch<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  patch<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  patch(...arguments_: unknown[]): Router<StateT, ContextT> {
-    return this._registerMethod('patch', ...arguments_);
-  }
-
-  /**
-   * HTTP DELETE method
-   */
-  delete<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  delete<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  delete(...arguments_: unknown[]): Router<StateT, ContextT> {
-    return this._registerMethod('delete', ...arguments_);
-  }
-
-  /**
-   * HTTP DELETE method alias (del)
-   */
-  del<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  del<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  del(...arguments_: unknown[]): Router<StateT, ContextT> {
-    return this.delete.apply(
-      this,
-      arguments_ as Parameters<typeof this.delete>
-    );
-  }
-
-  /**
-   * HTTP HEAD method
-   */
-  head<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  head<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  head(...arguments_: unknown[]): Router<StateT, ContextT> {
-    return this._registerMethod('head', ...arguments_);
-  }
-
-  /**
-   * HTTP OPTIONS method
-   */
-  options<T = {}, U = {}, B = unknown>(
-    name: string,
-    path: string | RegExp,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  options<T = {}, U = {}, B = unknown>(
-    path: string | RegExp | Array<string | RegExp>,
-    ...middleware: Array<RouterMiddleware<StateT & T, ContextT & U, B>>
-  ): Router<StateT, ContextT>;
-  options(...arguments_: unknown[]): Router<StateT, ContextT> {
-    return this._registerMethod('options', ...arguments_);
-  }
-
-  /**
-   * Dynamic HTTP method handler for any method from http.METHODS.
-   * Use this index signature to access methods like PURGE, COPY, CONNECT, TRACE, etc.
-   * These are dynamically added at runtime from Node's http.METHODS.
-   *
-   * @example
-   * ```typescript
-   * // Type-safe way to use dynamic methods
-   * const router = new Router();
-   * router.register('/cache/:key', ['PURGE'], middleware);
-   *
-   * // Or cast to access dynamic method directly
-   * (router as any).purge('/cache/:key', middleware);
-   * ```
-   */
-  [method: string]: unknown;
 }
-
-/**
- * Router constructor interface with automatic type inference for custom HTTP methods.
- *
- * @example
- * ```typescript
- * // Methods are automatically typed based on what you pass
- * const router = new Router({
- *   methods: ['GET', 'POST', 'PURGE', 'CUSTOM'] as const
- * });
- *
- * // TypeScript knows these methods exist
- * router.get('/users', handler);
- * router.purge('/cache/:key', handler);
- * router.custom('/special', handler);
- * ```
- */
-interface RouterConstructor {
-  new <
-    M extends string,
-    StateT = import('koa').DefaultState,
-    ContextT = import('koa').DefaultContext
-  >(
-    options: RouterOptionsWithMethods<M>
-  ): RouterWithMethods<M, StateT, ContextT>;
-
-  new <
-    StateT = import('koa').DefaultState,
-    ContextT = import('koa').DefaultContext
-  >(
-    options?: RouterOptions
-  ): Router<StateT, ContextT>;
-
-  /**
-   * Generate URL from url pattern and given `params`.
-   */
-  url(path: string, parameters?: Record<string, unknown>): string;
-  url(path: string, ...parameters: unknown[]): string;
-
-  readonly prototype: Router;
-}
-
-export const Router: RouterConstructor =
-  RouterImplementation as unknown as RouterConstructor;
 
 export default Router;
 
-/**
- * Create `router.verb()` methods, where *verb* is one of the HTTP verbs such
- * as `router.get()` or `router.post()`.
- *
- * Match URL patterns to callback functions or controller actions using `router.verb()`,
- * where **verb** is one of the HTTP verbs such as `router.get()` or `router.post()`.
- *
- * Additionally, `router.all()` can be used to match against all methods.
- */
+const httpMethods = [...new Set([...HTTP_METHODS, ...getAllHttpMethods()])];
 
 for (const httpMethod of httpMethods) {
-  const isAlreadyDefined =
-    COMMON_HTTP_METHODS.includes(httpMethod) ||
-    httpMethod in RouterImplementation.prototype;
+  if (httpMethod in Router.prototype) continue;
 
-  if (!isAlreadyDefined) {
-    Object.defineProperty(RouterImplementation.prototype, httpMethod, {
-      value: function (this: Router, ...arguments_: unknown[]) {
-        return this._registerMethod(httpMethod, ...arguments_);
-      },
-      writable: true,
-      configurable: true,
-      enumerable: false
-    });
-  }
+  Object.defineProperty(Router.prototype, httpMethod, {
+    value: function (
+      this: Router,
+      ...args: RouteArguments<DefaultState, DefaultContext>
+    ) {
+      return this._registerMethod(httpMethod, ...args);
+    },
+    writable: true,
+    configurable: true,
+    enumerable: false
+  });
 }

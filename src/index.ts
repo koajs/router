@@ -5,8 +5,9 @@
  */
 
 export type {
+  RouterInstance,
   RouterOptions,
-  RouterOptionsWithMethods,
+  ParameterValidationOptions,
   LayerOptions,
   UrlOptions,
   RouterParameterMiddleware,
@@ -17,16 +18,13 @@ export type {
   AllowedMethodsOptions,
   Layer,
   HttpMethod,
-  RouterWithMethods,
+  RouterEventHandler,
   RouterEvent,
   RouterEventSelector
 } from './types';
 
-export { RouterEvents } from './utils/router-events';
+export { RouterEvents } from './constants';
 
-export {
-  createParameterValidationMiddleware,
-  type ParameterValidationOptions
-} from './utils/parameter-match';
+export { createParameterValidationMiddleware } from './utils';
 
-export { default, Router, type RouterInstance } from './router';
+export { default, Router } from './router';

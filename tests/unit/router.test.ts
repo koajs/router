@@ -12,11 +12,12 @@ import methods from 'methods';
 import request from 'supertest';
 
 import Router, {
+  createParameterValidationMiddleware,
   RouterMiddleware,
   RouterParameterMiddleware,
   RouterEvents
-} from '../src';
-import Layer from '../src/layer';
+} from '../../src';
+import Layer from '../../src/layer';
 
 type HttpError = Error & {
   status?: number;
@@ -66,10 +67,10 @@ describe('Router', () => {
       .get('/first-nested-route', (ctx) => {
         ctx.body = { n: ctx.n };
       })
-      .get('/second-nested-route', (ctx, next) => {
+      .get('/second-nested-route', (_ctx, next) => {
         return next();
       })
-      .get('/third-nested-route', (ctx, next) => {
+      .get('/third-nested-route', (_ctx, next) => {
         return next();
       });
 
@@ -149,19 +150,19 @@ describe('Router', () => {
     const nestedRouter = new Router();
 
     nestedRouter
-      .get(/^\/\w$/i, (ctx, next) => {
+      .get(/^\/\w$/i, (_ctx, next) => {
         return next();
       })
-      .get('/first-nested-route', (ctx, next) => {
+      .get('/first-nested-route', (_ctx, next) => {
         return next();
       })
-      .get('/second-nested-route', (ctx, next) => {
+      .get('/second-nested-route', (_ctx, next) => {
         return next();
       });
 
     parentRouter.use(
       '/parent-route',
-      (ctx, next) => {
+      (_ctx, next) => {
         return next();
       },
       nestedRouter.routes()
@@ -722,7 +723,7 @@ it('supports promises for route middleware', async () => {
   app.use(router.routes());
   const readVersion = () => {
     return new Promise((resolve, reject) => {
-      const packagePath = path.join(__dirname, '..', 'package.json');
+      const packagePath = path.join(__dirname, '../..', 'package.json');
       fs.readFile(packagePath, 'utf8', (err, data) => {
         if (err) return reject(err);
         resolve(JSON.parse(data).version);
@@ -1152,6 +1153,38 @@ it('parameter added to request in ctx with sub router', async () => {
 });
 
 describe('Router#[verb]()', () => {
+  it('adds HEAD only once for routes supporting GET and HEAD', () => {
+    const router = new Router().all('/all', () => {});
+    router.register('/both', ['get', 'HEAD'], () => {});
+
+    for (const layer of router.stack) {
+      assert.strictEqual(
+        layer.methods.filter((method) => method === 'HEAD').length,
+        1
+      );
+    }
+  });
+
+  it('keeps parameter handlers in URL order for each path in an array', async () => {
+    const router = new Router();
+    const order: string[] = [];
+    router.get(['/one/:a/:b', '/two/:b/:a'], (ctx) => {
+      ctx.body = order.join(',');
+    });
+    for (const name of ['a', 'b']) {
+      router.param(name, (_value, _ctx, next) => {
+        order.push(name);
+        return next();
+      });
+    }
+
+    const client = request(new Koa().use(router.routes()).callback());
+    await client.get('/one/1/2').expect(200, 'a,b');
+    order.length = 0;
+    await client.get('/two/1/2').expect(200, 'b,a');
+    assert.notStrictEqual(router.stack[0].stack, router.stack[1].stack);
+  });
+
   it('registers route specific to HTTP verb', () => {
     const app = new Koa();
     const router = new Router();
@@ -1221,12 +1254,18 @@ describe('Router#[verb]()', () => {
 
   it('registers array of paths (gh-203)', () => {
     const router = new Router();
-    router.get(['/one', '/two'], (ctx, next) => {
+    router.get(['/one', '/two'], (_ctx, next) => {
       return next();
     });
     assert.strictEqual(router.stack.length, 2);
     assert.strictEqual(router.stack[0].path, '/one');
     assert.strictEqual(router.stack[1].path, '/two');
+  });
+
+  it('registers string and RegExp paths together', () => {
+    const router = new Router().get(['/plain', /^\/legacy$/], () => {});
+    assert.strictEqual(router.match('/plain', 'GET').route, true);
+    assert.strictEqual(router.match('/legacy', 'GET').route, true);
   });
 
   it('resolves non-parameterized routes without attached parameters', async () => {
@@ -1633,7 +1672,7 @@ it('without path, does not set params.0 to the matched path - gh-247', async () 
   const app = new Koa();
   const router = new Router();
 
-  router.use((ctx, next) => {
+  router.use((_ctx, next) => {
     return next();
   });
 
@@ -1721,7 +1760,7 @@ it('middleware with "/" in path array does not match all routes (gh-46)', async 
   const router = new Router({ prefix: '/account' });
   let middlewareCalled = false;
 
-  router.use(['/signout', '/', '/update'], async (ctx, next) => {
+  router.use(['/signout', '/', '/update'], async (_ctx, next) => {
     middlewareCalled = true;
     await next();
   });
@@ -1774,7 +1813,7 @@ it('nested router middleware does not affect unrelated routes (gh-90)', async ()
   let checkAuthCalled = false;
 
   const ajaxRouter = new Router({ prefix: '/a' });
-  ajaxRouter.use(async (ctx, next) => {
+  ajaxRouter.use(async (_ctx, next) => {
     checkAuthCalled = true;
     await next();
   });
@@ -1930,6 +1969,7 @@ it('should throw error when called without any middleware functions', () => {
   const router = new Router();
 
   assert.throws(() => {
+    // @ts-expect-error A path alone is invalid at runtime.
     router.use('/path');
   }, /You must provide at least one middleware function/);
 });
@@ -1938,8 +1978,58 @@ it('should throw error when called with only path array and no middleware', () =
   const router = new Router();
 
   assert.throws(() => {
+    // @ts-expect-error A path array also requires middleware.
     router.use(['/path1', '/path2']);
   }, /You must provide at least one middleware function/);
+});
+
+it('keeps parent param handlers on the mounted layers only', async () => {
+  const calls: string[] = [];
+  const handler: RouterMiddleware = (ctx) => {
+    ctx.status = 204;
+  };
+  const child = new Router().get('/first/:id', handler);
+  child.param('id', (value, _ctx, next) => {
+    calls.push('child ' + value);
+    return next();
+  });
+  const parent = new Router().param('id', (value, _ctx, next) => {
+    calls.push('parent ' + value);
+    return next();
+  });
+  parent.use('/api', child.routes());
+  child.get('/later/:id', handler);
+
+  const app = new Koa().use(parent.routes()).use(child.routes());
+  const client = request(app.callback());
+  await client.get('/api/first/1').expect(204);
+  assert.deepStrictEqual(calls, ['child 1', 'parent 1']);
+
+  calls.length = 0;
+  await client.get('/first/1').expect(204);
+  await client.get('/later/2').expect(204);
+  assert.deepStrictEqual(calls, ['child 1', 'child 2']);
+});
+
+it('preserves shared parameter handler order when changing a parent prefix', async () => {
+  const shared: RouterParameterMiddleware = async (_id, ctx, next) => {
+    ctx.state.shared = true;
+    await next();
+  };
+  const child = new Router().param('id', shared);
+  child.param('id', async (_id, ctx, next) => {
+    ctx.state.sharedRanFirst = ctx.state.shared;
+    await next();
+  });
+  child.get('/items/:id', (ctx) => {
+    ctx.body = ctx.state;
+  });
+  const parent = new Router().param('id', shared).use(child.routes());
+  parent.prefix('/:tenant');
+  const app = new Koa().use(parent.routes());
+  await request(app.callback())
+    .get('/acme/items/1')
+    .expect(200, { shared: true, sharedRanFirst: true });
 });
 
 it('should not share middleware stack between original and nested router layers', () => {
@@ -2033,6 +2123,16 @@ it('should accept valid string arrays as multiple paths', async () => {
 });
 
 describe('Router#register()', () => {
+  it('passes explicit trailing and delimiter options to path-to-regexp', () => {
+    const router = new Router();
+    router.register('/items', ['GET'], () => {}, { trailing: false });
+    router.register('/file/:name', ['GET'], () => {}, { delimiter: '.' });
+
+    assert.strictEqual(router.match('/items/', 'GET').route, false);
+    assert.strictEqual(router.match('/file/abc.txt', 'GET').route, false);
+    assert.strictEqual(router.match('/file/abc', 'GET').route, true);
+  });
+
   it('registers new routes', async () => {
     const app = new Koa();
     const router = new Router();
@@ -2047,6 +2147,19 @@ describe('Router#register()', () => {
 });
 
 describe('Router#redirect()', () => {
+  it('keeps reserved characters encoded in a generated redirect target', async () => {
+    const router = new Router();
+    router.get('old', '/old', () => {});
+    router.get('user', '/users/:id', () => {});
+    const target = router.url('user', { id: 'a/b?c#d' });
+    const expected = '/users/a%2Fb%3Fc%23d';
+    assert.strictEqual(target, expected);
+    router.redirect('old', target);
+
+    const client = request(new Koa().use(router.routes()).callback());
+    await client.post('/old').expect(301).expect('Location', expected);
+  });
+
   it('registers redirect routes', async () => {
     const app = new Koa();
     const router = new Router();
@@ -2116,9 +2229,7 @@ it('redirects using symbols as route names', async () => {
   app.use(router.routes());
   const homeSymbol = Symbol('home');
   const signUpFormSymbol = Symbol('sign-up-form');
-  // @ts-expect-error - testing symbol as route name
   router.get(homeSymbol, '/', () => {});
-  // @ts-expect-error - testing symbol as route name
   router.get(signUpFormSymbol, '/sign-up-form', () => {});
   router.redirect(homeSymbol, signUpFormSymbol);
   const res = await request(http.createServer(app.callback()))
@@ -2173,12 +2284,10 @@ describe('Router#route()', () => {
 
   it('supports symbols as names', () => {
     const childSymbol = Symbol('child');
-    // @ts-expect-error - testing symbol as route name
     const subrouter = new Router().get(childSymbol, '/hello', (ctx) => {
       ctx.body = { hello: 'world' };
     });
     const router = new Router().use(subrouter.routes());
-    // @ts-expect-error - testing symbol as route name
     const route = router.route(childSymbol);
     assert.strictEqual(route && route.name, childSymbol);
   });
@@ -2188,17 +2297,44 @@ describe('Router#route()', () => {
     router.get('books', '/books', (ctx) => {
       ctx.status = 204;
     });
-    // @ts-expect-error - testing symbol as route name
     router.get(Symbol('Picard'), '/enterprise', (ctx) => {
       ctx.status = 204;
     });
     assert.strictEqual(Boolean(router.route('Picard')), false);
-    // @ts-expect-error - testing symbol as route name
     assert.strictEqual(Boolean(router.route(Symbol('books'))), false);
   });
 });
 
 describe('Router#url()', () => {
+  it('requires own parameter values even for names on Object.prototype', () => {
+    const router = new Router().get('user', '/users/:id', () => {});
+    const inherited = Object.create({ id: 'default' });
+    assert.throws(
+      () => router.url('user', inherited),
+      /Missing parameters: id/
+    );
+    assert.throws(
+      () => Router.url('/:toString', {}),
+      /Missing parameters: toString/
+    );
+    assert.strictEqual(
+      Router.url('/:toString', { toString: 'custom' }),
+      '/custom'
+    );
+    assert.strictEqual(Router.url('/users{/:id}', inherited), '/users');
+  });
+
+  it('applies encodePath to literal text and encodes parameter values separately', () => {
+    const path = '/a b/:id';
+    const options = { encodePath: encodeURI };
+    const router = new Router().get('page', path, () => {});
+    assert.strictEqual(
+      router.url('page', { id: 'a/b' }, options),
+      '/a%20b/a%2Fb'
+    );
+    assert.strictEqual(Router.url(path, 'a/b', options), '/a%20b/a%2Fb');
+  });
+
   it('generates URL for given route name', () => {
     const app = new Koa();
     const router = new Router();
@@ -2324,13 +2460,11 @@ describe('Router#url()', () => {
     router.get('books', '/books', (ctx) => {
       ctx.status = 204;
     });
-    // @ts-expect-error - testing symbol as route name
     router.get(Symbol('Picard'), '/enterprise', (ctx) => {
       ctx.status = 204;
     });
 
     assert.strictEqual(router.url('Picard') instanceof Error, true);
-    // @ts-expect-error - testing symbol as route name
     assert.strictEqual(router.url(Symbol('books')) instanceof Error, true);
   });
 
@@ -2407,12 +2541,71 @@ describe('Router#url()', () => {
 });
 
 describe('Router#param()', () => {
+  it('handles names inherited from Object.prototype in either registration order', async () => {
+    const router = new Router();
+    const capture: RouterParameterMiddleware = async (value, ctx, next) => {
+      ctx.state.value = value ?? 'missing';
+      await next();
+    };
+    const respond: RouterMiddleware = (ctx) => {
+      ctx.body = ctx.state.value;
+    };
+    router.get('/before{/:constructor}', respond);
+    router.param('constructor', capture);
+    router.get('/after{/:constructor}', respond);
+
+    const app = new Koa().use(router.routes());
+    const client = request(app.callback());
+    for (const path of ['/before', '/after']) {
+      await client.get(path).expect(200, 'missing');
+      await client.get(path + '/book').expect(200, 'book');
+    }
+  });
+
+  it('lets the handler reject an omitted optional parameter', async () => {
+    const router = new Router();
+    router.param('id', async (id, ctx, next) => {
+      if (id === undefined) ctx.throw(404, 'Missing ID');
+      await next();
+    });
+    router.get('/users{/:id}', (ctx) => {
+      ctx.body = ctx.params.id ?? 'all users';
+    });
+
+    const app = new Koa().use(router.routes());
+    const client = request(app.callback());
+    await client.get('/users').expect(404, 'Missing ID');
+    await client.get('/users/42').expect(200, '42');
+  });
+
+  it('passes an omitted wildcard to the handler once across matching routes', async ({
+    mock
+  }) => {
+    const router = new Router();
+    const record = mock.fn();
+    router.param('path', async (value, _ctx, next) => {
+      record(value);
+      await next();
+    });
+    router.get('/files{/*path}', async (_ctx, next) => {
+      await next();
+    });
+    router.get('/files{/*path}', (ctx) => {
+      ctx.body = ctx.params;
+    });
+
+    const app = new Koa().use(router.routes());
+    await request(app.callback()).get('/files').expect(200, {});
+    assert.strictEqual(record.mock.callCount(), 1);
+    assert.deepStrictEqual(record.mock.calls[0].arguments, [undefined]);
+  });
+
   it('runs parameter middleware', async () => {
     const app = new Koa();
     const router = new Router();
     app.use(router.routes());
     router
-      .param('user', (id: string, ctx, next) => {
+      .param('user', (id, ctx, next) => {
         ctx.user = { name: 'alex' };
         if (!id) {
           ctx.status = 404;
@@ -2435,7 +2628,7 @@ describe('Router#param()', () => {
     const app = new Koa();
     const router = new Router();
     router
-      .param('user', (id: string, ctx, next) => {
+      .param('user', (id, ctx, next) => {
         ctx.user = { name: 'alex' };
         if (ctx.ranFirst) {
           ctx.user.ordered = 'parameters';
@@ -2448,7 +2641,7 @@ describe('Router#param()', () => {
 
         return next();
       })
-      .param('first', (id: string, ctx, next) => {
+      .param('first', (id, ctx, next) => {
         ctx.ranFirst = true;
         if (ctx.user) {
           ctx.ranFirst = false;
@@ -2480,19 +2673,19 @@ describe('Router#param()', () => {
     const app = new Koa();
     const router = new Router();
     router
-      .param('a', (id: string, ctx, next) => {
+      .param('a', (id, ctx, next) => {
         ctx.state.loaded = [id];
         return next();
       })
-      .param('d', (id: string, ctx, next) => {
+      .param('d', (id, ctx, next) => {
         ctx.state.loaded.push(id);
         return next();
       })
-      .param('c', (id: string, ctx, next) => {
+      .param('c', (id, ctx, next) => {
         ctx.state.loaded.push(id);
         return next();
       })
-      .param('b', (id: string, ctx, next) => {
+      .param('b', (id, ctx, next) => {
         ctx.state.loaded.push(id);
         return next();
       })
@@ -2520,7 +2713,7 @@ describe('Router#param()', () => {
       };
     });
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         ctx.params.id = 'ran';
         if (!id) {
           ctx.status = 404;
@@ -2548,17 +2741,17 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id, ctx, next) => {
         calls.push('param1');
         ctx.state.param1 = true;
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id, ctx, next) => {
         calls.push('param2');
         ctx.state.param2 = true;
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id, ctx, next) => {
         calls.push('param3');
         ctx.state.param3 = true;
         return next();
@@ -2590,15 +2783,15 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id, _ctx, next) => {
         calls.push('param1');
         return next();
       })
-      .get('/:id', (ctx, next) => {
+      .get('/:id', (_ctx, next) => {
         calls.push('get1');
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id, _ctx, next) => {
         calls.push('param2');
         return next();
       })
@@ -2609,9 +2802,7 @@ describe('Router#param()', () => {
 
     app.use(router.routes());
 
-    const res = await request(http.createServer(app.callback()))
-      .get('/test')
-      .expect(200);
+    await request(http.createServer(app.callback())).get('/test').expect(200);
 
     assert.deepStrictEqual(calls, ['param1', 'param2', 'get1', 'get2']);
     assert.strictEqual(
@@ -2632,11 +2823,11 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .use('/:id', (ctx, next) => {
+      .use('/:id', (_ctx, next) => {
         calls.push('use1');
         return next();
       })
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (_id, _ctx, next) => {
         calls.push('param1');
         return next();
       })
@@ -2647,9 +2838,7 @@ describe('Router#param()', () => {
 
     app.use(router.routes());
 
-    const res = await request(http.createServer(app.callback()))
-      .get('/test')
-      .expect(200);
+    await request(http.createServer(app.callback())).get('/test').expect(200);
 
     assert.strictEqual(
       calls.filter((c) => c === 'param1').length,
@@ -2670,14 +2859,14 @@ describe('Router#param()', () => {
 
     for (const exclusive of [true, 'specificity', false] as const) {
       const scopedRouter = new Router({ exclusive });
-      const parameterCalls: string[] = [];
+      const parameterCalls: Array<string | undefined> = [];
       scopedRouter
         .param('id', (id, ctx, next) => {
           parameterCalls.push(id);
           ctx.state.id = id;
           return next();
         })
-        .use('/:id', (ctx, next) => next())
+        .use('/:id', (_ctx, next) => next())
         .get('/groups/:id', (ctx) => {
           ctx.body = ctx.state.id;
         });
@@ -2686,15 +2875,15 @@ describe('Router#param()', () => {
       assert.deepStrictEqual(parameterCalls, ['groups', '42']);
     }
 
-    const sharedCalls: string[] = [];
-    const sharedHandler: RouterParameterMiddleware = (value, ctx, next) => {
+    const sharedCalls: Array<string | undefined> = [];
+    const sharedHandler: RouterParameterMiddleware = (value, _ctx, next) => {
       sharedCalls.push(value);
       return next();
     };
     router
       .param('first', sharedHandler)
       .param('second', sharedHandler)
-      .use('/shared/:first/:second', (ctx, next) => next())
+      .use('/shared/:first/:second', (_ctx, next) => next())
       .get('/shared/:first/:second', (ctx) => {
         ctx.status = 200;
       });
@@ -2708,7 +2897,7 @@ describe('Router#param()', () => {
     const calls: string[] = [];
 
     router
-      .param('id', (id: string, ctx, next) => {
+      .param('id', (id, ctx, next) => {
         calls.push('param1');
         ctx.state.id = id;
         return next();
@@ -2744,18 +2933,14 @@ describe('Router#param()', () => {
     const router = new Router();
     const calls: string[] = [];
 
-    const firstParamHandler: RouterParameterMiddleware = (
-      id: string,
-      ctx,
-      next
-    ) => {
+    const firstParamHandler: RouterParameterMiddleware = (_id, ctx, next) => {
       calls.push('param1');
       ctx.state.param1 = true;
       return next();
     };
     router.params['id'] = firstParamHandler;
 
-    router.param('id', (id: string, ctx, next) => {
+    router.param('id', (_id, ctx, next) => {
       calls.push('param2');
       ctx.state.param2 = true;
       return next();
@@ -2785,12 +2970,12 @@ describe('Router#param()', () => {
     const router = new Router();
     const callOrder: string[] = [];
 
-    router.param('id', (id: string, ctx, next) => {
+    router.param('id', (id, _ctx, next) => {
       callOrder.push(`param-id:${id}`);
       return next();
     });
 
-    router.param('subId', (subId: string, ctx, next) => {
+    router.param('subId', (subId, _ctx, next) => {
       callOrder.push(`param-subId:${subId}`);
       return next();
     });
@@ -2818,17 +3003,17 @@ describe('Router#param()', () => {
     const router = new Router();
     const callOrder: string[] = [];
 
-    router.param('c', (val: string, ctx, next) => {
+    router.param('c', (val, _ctx, next) => {
       callOrder.push(`c:${val}`);
       return next();
     });
 
-    router.param('a', (val: string, ctx, next) => {
+    router.param('a', (val, _ctx, next) => {
       callOrder.push(`a:${val}`);
       return next();
     });
 
-    router.param('b', (val: string, ctx, next) => {
+    router.param('b', (val, _ctx, next) => {
       callOrder.push(`b:${val}`);
       return next();
     });
@@ -2847,6 +3032,27 @@ describe('Router#param()', () => {
 });
 
 describe('Router#opts', () => {
+  it('applies router-level trailing and delimiter options', () => {
+    const router = new Router({ trailing: false, delimiter: '.' });
+    router.get('/file/:name', () => {});
+    assert.strictEqual(router.match('/file/abc', 'GET').route, true);
+    assert.strictEqual(router.match('/file/abc.txt', 'GET').route, false);
+    assert.strictEqual(router.match('/file/abc.', 'GET').route, false);
+  });
+
+  it('keeps prefixes independent when routers reuse options', () => {
+    const options = { prefix: '/a' };
+    const first = new Router(options);
+    const second = new Router(options).get('/first', () => {});
+    first.prefix('/b');
+    second.get('/second', () => {});
+    assert.strictEqual(options.prefix, '/a');
+    assert.deepStrictEqual(
+      second.stack.map((layer) => layer.path),
+      ['/a/first', '/a/second']
+    );
+  });
+
   it('responds with 200', async () => {
     const app = new Koa();
     const router = new Router({
@@ -2931,11 +3137,11 @@ describe('router.routes()', () => {
     let middlewareCount = 0;
 
     router.use(
-      (ctx, next) => {
+      (_ctx, next) => {
         middlewareCount++;
         return next();
       },
-      ((ctx, next) => {
+      ((_ctx, next) => {
         middlewareCount++;
         return next();
       }) as RouterMiddleware
@@ -3645,7 +3851,7 @@ describe('Router#prefix', () => {
       const app = new Koa();
       const router = new Router();
 
-      router.use((ctx, next) => {
+      router.use((_ctx, next) => {
         return next();
       });
 
@@ -3774,6 +3980,295 @@ describe('Router#prefix', () => {
       .expect(200);
 
     assert.strictEqual(res.body.middlewareRan, true);
+  });
+
+  describe('pathless middleware runs for every route under the prefix, whatever its syntax', () => {
+    type Guarded = Router & { guardCalls: () => number };
+
+    function guarded(
+      prefix: string,
+      mount: (router: Router, prefix: string) => Router,
+      routerOptions = {}
+    ): Guarded {
+      let calls = 0;
+      const router = new Router(routerOptions);
+      router.use((ctx, next) => {
+        calls++;
+        if (!ctx.get('authorization')) ctx.throw(401);
+        ctx.state.guardParams = { ...ctx.params };
+        return next();
+      });
+      router.get('/secret', (ctx) => {
+        ctx.body = { guard: ctx.state.guardParams, route: ctx.params };
+      });
+      router.post('/items/:item', (ctx) => {
+        ctx.body = { guard: ctx.state.guardParams, route: ctx.params };
+      });
+      return Object.assign(mount(router, prefix), { guardCalls: () => calls });
+    }
+
+    const mounts: Record<string, (router: Router, prefix: string) => Router> = {
+      'router.prefix()': (router, prefix) => router.prefix(prefix),
+      'router.prefix() replacing another prefix': (router, prefix) =>
+        router.prefix('/old/*gone').prefix(prefix),
+      'parent.use(prefix, child.routes())': (router, prefix) =>
+        new Router().use(prefix, router.routes()),
+      'parent.use([prefix], child.routes())': (router, prefix) =>
+        new Router().use([prefix], router.routes()),
+      'new Router({ prefix }).use(child.routes())': (router, prefix) =>
+        new Router({ prefix }).use(router.routes()),
+      'parent.use(child.routes()).prefix()': (router, prefix) =>
+        new Router().use(router.routes()).prefix(prefix),
+      'grandparent.use(prefix, parent.routes())': (router, prefix) =>
+        new Router().use(prefix, new Router().use(router.routes()).routes())
+    };
+
+    const unversioned = {};
+    const versioned = { version: 'v1' };
+    const versions = { '/api': unversioned, '/api/v1': versioned };
+    const rest = { rest: 'a/b' };
+    const wildcard = { '/api/a/b': rest };
+    const missingRest = ['/api'];
+    const prefixes: Array<{
+      prefix: string;
+      inside: Record<string, Record<string, string>>;
+      outside: string[];
+    }> = [
+      {
+        prefix: '/api{/v1}',
+        inside: { '/api': {}, '/api/v1': {} },
+        outside: ['/apiv1', '/api/v2', '/v1']
+      },
+      {
+        prefix: '/api{/:version}',
+        inside: versions,
+        outside: ['/apiv1', '/api/v1/v2']
+      },
+      {
+        prefix: '{/:locale}/docs',
+        inside: { '/docs': {}, '/en/docs': { locale: 'en' } },
+        outside: ['/en/fr/docs', '/en']
+      },
+      {
+        prefix: '/api/*tenant',
+        inside: {
+          '/api/acme': { tenant: 'acme' },
+          '/api/a/b': { tenant: 'a/b' }
+        },
+        outside: ['/api', '/apiacme']
+      },
+      {
+        prefix: '/api/*rest',
+        inside: wildcard,
+        outside: missingRest
+      },
+      {
+        prefix: '/$api',
+        inside: { '/$api': {} },
+        outside: ['/api', '/$apix']
+      },
+      {
+        prefix: '/api/v1',
+        inside: { '/api/v1': {} },
+        outside: ['/api/v1x', '/api']
+      },
+      {
+        prefix: '/api/:version',
+        inside: { '/api/v1': { version: 'v1' } },
+        outside: ['/api', '/api/v1/v2']
+      }
+    ];
+
+    for (const { prefix, inside, outside } of prefixes) {
+      const allMounts = {
+        'new Router({ prefix })': (_router: Router, _prefix: string) => _router,
+        ...mounts
+      };
+
+      for (const [name, mount] of Object.entries(allMounts)) {
+        it(`${name} with ${prefix}`, async () => {
+          const router = guarded(
+            prefix,
+            mount,
+            name === 'new Router({ prefix })' ? { prefix } : {}
+          );
+          const client = request(new Koa().use(router.routes()).callback());
+
+          for (const [at, params] of Object.entries(inside)) {
+            await client
+              .get(`${at}/secret`)
+              .set('Connection', 'close')
+              .expect(401);
+            await client
+              .post(`${at}/items/7`)
+              .set('Connection', 'close')
+              .expect(401);
+
+            const before = router.guardCalls();
+            const allowed = await client
+              .get(`${at}/secret`)
+              .set('Connection', 'close')
+              .set('authorization', 'allowed')
+              .expect(200);
+            assert.strictEqual(router.guardCalls(), before + 1);
+            assert.deepStrictEqual(allowed.body, {
+              guard: params,
+              route: params
+            });
+
+            const posted = await client
+              .post(`${at}/items/7`)
+              .set('Connection', 'close')
+              .set('authorization', 'allowed')
+              .expect(200);
+            const route = { ...params, item: '7' };
+            assert.deepStrictEqual(posted.body, { guard: params, route });
+          }
+
+          for (const at of outside) {
+            await client
+              .get(`${at}/secret`)
+              .set('Connection', 'close')
+              .set('authorization', 'allowed')
+              .expect(404);
+          }
+        });
+      }
+    }
+
+    it('leaves the routes of a case sensitive router case sensitive', async () => {
+      const router = guarded('/api{/v1}', (_router) => _router, {
+        prefix: '/api{/v1}',
+        sensitive: true
+      });
+      const client = request(new Koa().use(router.routes()).callback());
+
+      await client.get('/api/v1/secret').set('Connection', 'close').expect(401);
+      await client
+        .get('/API/v1/secret')
+        .set('Connection', 'close')
+        .set('authorization', 'allowed')
+        .expect(404);
+    });
+
+    it('does not run for a sibling router whose path starts the same', async () => {
+      const router = guarded('/api{/v1}', (_router) => _router, {
+        prefix: '/api{/v1}'
+      });
+      const sibling = new Router({ prefix: '/apiv1' });
+      sibling.get('/open', (ctx) => {
+        ctx.body = 'open';
+      });
+      const client = request(
+        new Koa().use(router.routes()).use(sibling.routes()).callback()
+      );
+
+      await client
+        .get('/apiv1/open')
+        .set('Connection', 'close')
+        .expect(200, 'open');
+      assert.strictEqual(router.guardCalls(), 0);
+    });
+
+    describe('for the root route of a router mounted at "/"', () => {
+      type GuardedChild = (options?: { prefix: string }) => Router;
+      const rootMounts: Record<string, (child: GuardedChild) => Router> = {
+        "new Router({ prefix }).use('/', child.routes())": (child) =>
+          new Router({ prefix: '/api' }).use('/', child().routes()),
+        "parent.use('/', child.routes()).prefix()": (child) =>
+          new Router().use('/', child().routes()).prefix('/api'),
+        "grandparent.use(prefix, parent.use('/', child.routes()))": (child) =>
+          new Router().use(
+            '/api',
+            new Router().use('/', child().routes()).routes()
+          ),
+        "parent.use(prefix, new Router({ prefix: '/' }).routes())": (child) =>
+          new Router().use('/api', child({ prefix: '/' }).routes()),
+        "parent.use('/', child.routes()) three levels deep": (child) =>
+          new Router().use(
+            '/api',
+            new Router()
+              .use(new Router().use('/', child().routes()).routes())
+              .routes()
+          )
+      };
+
+      for (const [mountName, mount] of Object.entries(rootMounts)) {
+        it(mountName, async () => {
+          let guardCalls = 0;
+          const guardedChild: GuardedChild = (options) => {
+            const child = new Router(options);
+            child.use(async (ctx, next) => {
+              guardCalls++;
+              if (!ctx.get('authorization')) {
+                ctx.status = 401;
+                return;
+              }
+
+              await next();
+            });
+            child.get('/', (ctx) => {
+              ctx.body = 'secret';
+            });
+            return child;
+          };
+          const client = request(
+            new Koa().use(mount(guardedChild).routes()).callback()
+          );
+
+          for (const path of ['/api', '/api/']) {
+            guardCalls = 0;
+            await client.get(path).set('Connection', 'close').expect(401);
+            assert.strictEqual(guardCalls, 1, path);
+
+            await client
+              .get(path)
+              .set('Connection', 'close')
+              .set('Authorization', 'yes')
+              .expect(200, 'secret');
+          }
+
+          await client
+            .get('/apix')
+            .set('Connection', 'close')
+            .set('Authorization', 'yes')
+            .expect(404);
+        });
+      }
+
+      it('a strict router guards the root route of its non-strict child', async () => {
+        let guardCalls = 0;
+        const child = new Router();
+        child.get('/', (ctx) => {
+          ctx.body = 'secret';
+        });
+        const strict = new Router({ strict: true });
+        strict.use(async (ctx, next) => {
+          guardCalls++;
+          if (!ctx.get('authorization')) {
+            ctx.status = 401;
+            return;
+          }
+
+          await next();
+        });
+        strict.use(child.routes());
+        const router = new Router({ prefix: '/api' }).use('/', strict.routes());
+        const client = request(new Koa().use(router.routes()).callback());
+
+        for (const path of ['/api', '/api/']) {
+          guardCalls = 0;
+          await client.get(path).set('Connection', 'close').expect(401);
+          assert.strictEqual(guardCalls, 1, path);
+
+          await client
+            .get(path)
+            .set('Connection', 'close')
+            .set('Authorization', 'yes')
+            .expect(200, 'secret');
+        }
+      });
+    });
   });
 
   describe('with trailing slash', testPrefix('/admin/'));
@@ -3967,6 +4462,92 @@ describe('Router#prefix', () => {
 });
 
 describe('Static Router#url()', () => {
+  it('keeps positional values for required parameters after optional groups', () => {
+    const path = '/api{/:version}/items/:id';
+    const router = new Router({ prefix: '/api{/:version}' });
+    router.get('item', '/items/:id', () => {});
+
+    assert.strictEqual(Router.url(path, 7), '/api/items/7');
+    assert.strictEqual(router.url('item', 7), '/api/items/7');
+    assert.strictEqual(Router.url(path, 'v1', 7), '/api/v1/items/7');
+    assert.strictEqual(Router.url(path, undefined, 7), '/api/items/7');
+    assert.strictEqual(router.url('item', { id: 7 }), '/api/items/7');
+  });
+
+  it('skips optional groups between positional values with query options', () => {
+    const path = '/users/:user{/:section}/items/:id';
+    const options = { query: { page: 2 } };
+    const url = Router.url(path, [3, 7], options);
+    assert.strictEqual(url, '/users/3/items/7?page=2');
+  });
+
+  it('binds positional values in required parameter order when an optional name repeats', () => {
+    const path = '/api{/:id}/:kind/:id';
+    const router = new Router().get('item', path, () => {});
+    const expected = '/api/7/book/7';
+    assert.strictEqual(Router.url(path, 'book', '7'), expected);
+    assert.strictEqual(router.url('item', 'book', '7'), expected);
+    assert.strictEqual(router.url('item', ['book', '7']), expected);
+    assert.strictEqual(Router.url(path, '7', 'book'), '/api/book/7/book');
+    assert.strictEqual(Router.url(path, '7', 'book', '8'), '/api/8/book/8');
+    assert.strictEqual(router.url('item', { id: '7', kind: 'book' }), expected);
+  });
+
+  it('expands positional wildcard values when encoding is disabled', () => {
+    const path = '/api{/:version}/files/*parts';
+    const router = new Router().get('file', path, () => {});
+    const options = { encode: false } as const;
+    assert.strictEqual(
+      Router.url(path, ['v1', 'a'], options),
+      '/api/v1/files/a'
+    );
+    assert.strictEqual(router.url('file', ['a/b'], options), '/api/files/a/b');
+  });
+
+  it('keeps wildcard segments together after an optional prefix', () => {
+    const path = '/api{/:version}/files/*parts';
+    const parts = ['a', 'b'];
+    assert.strictEqual(Router.url(path, parts), '/api/files/a/b');
+    assert.strictEqual(Router.url(path, ['v1', parts]), '/api/v1/files/a/b');
+  });
+
+  it('uses named and positional parameters inside optional groups', () => {
+    const path = '/user{/:id{/:section}}';
+    assert.strictEqual(Router.url(path, { id: 42 }), '/user/42');
+    assert.strictEqual(
+      Router.url(path, 42, 'some info'),
+      '/user/42/some%20info'
+    );
+    assert.strictEqual(Router.url(path), '/user');
+  });
+
+  it('accepts explicit undefined options after a positional array', () => {
+    const path = '/:a/:b';
+    const router = new Router().get('pair', path, () => {});
+    assert.strictEqual(Router.url(path, [1, 2], undefined), '/1/2');
+    assert.strictEqual(router.url('pair', [1, 2], undefined), '/1/2');
+    assert.strictEqual(Router.url('/*parts', ['a', 'b'], undefined), '/a/b');
+  });
+
+  it('preserves wildcard arrays and query options', () => {
+    const parts = ['a b', 'c.txt'];
+    const router = new Router().get('file', '/files/*parts', () => {});
+    assert.strictEqual(router.url('file', { parts }), '/files/a%20b/c.txt');
+    assert.strictEqual(
+      Router.url('/files{/*parts}', { parts, query: 'v=1' }),
+      '/files/a%20b/c.txt?v=1'
+    );
+    assert.strictEqual(Router.url('/files{/*parts}', {}), '/files');
+    assert.strictEqual(
+      Router.url('/user/:id/*parts', 42, parts),
+      '/user/42/a%20b/c.txt'
+    );
+  });
+
+  it('rejects missing positional values instead of generating undefined segments', () => {
+    assert.throws(() => Router.url('/a/:x/b/:y', 3), /Missing parameters: y/);
+  });
+
   it('generates route URL', () => {
     const url = Router.url('/:category/:title', {
       category: 'programming',
@@ -4340,7 +4921,7 @@ describe('RouterOptions: methods', () => {
       .expect(200);
     assert.strictEqual(res1.body.method, 'GET');
 
-    const res2 = await request(http.createServer(app.callback()))
+    await request(http.createServer(app.callback()))
       .purge('/nonexistent')
       .expect(501);
   });
@@ -4832,13 +5413,13 @@ describe('RouterOptions: strict (comprehensive)', () => {
           ctx.body = 'Users';
         });
 
-        router.on('not-found', async (ctx, next) => {
+        router.on('not-found', async (_ctx, next) => {
           order.push(1);
           await next();
           order.push(4);
         });
 
-        router.on('not-found', async (ctx, next) => {
+        router.on('not-found', async (_ctx, next) => {
           order.push(2);
           await next();
           order.push(3);
@@ -4860,7 +5441,7 @@ describe('RouterOptions: strict (comprehensive)', () => {
         const app = new Koa();
         const router = new Router();
 
-        router.on('not-found', async (ctx, next) => {
+        router.on('not-found', async (_ctx, next) => {
           await next();
         });
 
@@ -4935,5 +5516,1090 @@ describe('RouterOptions: strict (comprehensive)', () => {
           .expect('Not Found via selector');
       });
     });
+  });
+});
+
+describe('guards are not skipped', () => {
+  const denied = 401;
+
+  function guard(calls: { count: number }): RouterMiddleware {
+    return async (ctx, next) => {
+      calls.count++;
+      if (!ctx.get('authorization')) {
+        ctx.status = denied;
+        return;
+      }
+
+      await next();
+    };
+  }
+
+  function client(...routers: Router[]) {
+    const app = new Koa();
+    for (const router of routers) {
+      app.use(router.routes());
+    }
+
+    return request(app.callback());
+  }
+
+  describe('router.use(fn) runs for every route of its router', () => {
+    it('a RegExp route, which takes no prefix', async () => {
+      const calls = { count: 0 };
+      const router = new Router({ prefix: '/api' });
+      router.use(guard(calls));
+      router.get(/^\/secret$/, (ctx) => {
+        ctx.body = 'secret';
+      });
+      const agent = client(router);
+
+      await agent.get('/secret').set('Connection', 'close').expect(denied);
+      assert.strictEqual(calls.count, 1);
+      await agent
+        .get('/secret')
+        .set('Connection', 'close')
+        .set('Authorization', 'yes')
+        .expect(200, 'secret');
+    });
+
+    it('a route path without a leading slash', async () => {
+      const calls = { count: 0 };
+      const router = new Router({ prefix: '/api' });
+      router.use(guard(calls));
+      router.get('.json', (ctx) => {
+        ctx.body = 'secret';
+      });
+      router.get('x', (ctx) => {
+        ctx.body = 'secret';
+      });
+      const agent = client(router);
+
+      for (const path of ['/api.json', '/apix']) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+        await agent
+          .get(path)
+          .set('Connection', 'close')
+          .set('Authorization', 'yes')
+          .expect(200, 'secret');
+      }
+    });
+
+    it('the routes of a nested router that is not case sensitive', async () => {
+      const calls = { count: 0 };
+      const child = new Router();
+      child.get('/secret', (ctx) => {
+        ctx.body = 'secret';
+      });
+      const parent = new Router({ prefix: '/api', sensitive: true });
+      parent.use(guard(calls));
+      parent.use(child.routes());
+      const agent = client(parent);
+
+      for (const path of ['/api/secret', '/API/secret', '/api/SECRET']) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+    });
+
+    it('once for each request when a router is mounted twice', async () => {
+      const calls = { count: 0 };
+      const child = new Router();
+      child.use(guard(calls));
+      child.get('/secret', (ctx) => {
+        ctx.body = 'secret';
+      });
+      child.get(/^\/re$/, (ctx) => {
+        ctx.body = 'secret';
+      });
+      const parent = new Router();
+      parent.use('/a', child.routes());
+      parent.use('/b', child.routes());
+      const agent = client(parent, child);
+
+      for (const path of ['/a/secret', '/b/secret', '/secret', '/re']) {
+        calls.count = 0;
+        await agent
+          .get(path)
+          .set('Connection', 'close')
+          .set('Authorization', 'yes')
+          .expect(200, 'secret');
+        assert.strictEqual(calls.count, 1, path);
+      }
+    });
+
+    it('under a prefix with more optional groups than path-to-regexp takes with one more', async () => {
+      const calls = { count: 0 };
+      const router = new Router({
+        prefix: '/a{/o0}{/o1}{/o2}{/o3}{/o4}{/o5}{/o6}{/o7}'
+      });
+      router.use(guard(calls));
+      router.get('/secret', (ctx) => {
+        ctx.body = 'secret';
+      });
+      const agent = client(router);
+
+      for (const path of ['/a/secret', '/a/o0/o3/o7/secret']) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+    });
+
+    it('without the router.param() handlers of a prefix the request path does not have', async () => {
+      const seen: string[] = [];
+      const router = new Router({ prefix: '/api/:tenant' });
+      router.param('tenant', (value, _ctx, next) => {
+        seen.push(String(value));
+        return next();
+      });
+      router.use((_ctx, next) => {
+        seen.push('guard');
+        return next();
+      });
+      router.get(/^\/re$/, (ctx) => {
+        ctx.body = ctx.params;
+      });
+      router.get('/x', (ctx) => {
+        ctx.body = ctx.params;
+      });
+      const agent = client(router);
+
+      await agent.get('/re').set('Connection', 'close').expect(200, {});
+      assert.deepStrictEqual(seen, ['guard']);
+
+      seen.length = 0;
+      await agent
+        .get('/api/acme/x')
+        .set('Connection', 'close')
+        .expect(200, { tenant: 'acme' });
+      assert.deepStrictEqual(seen, ['acme', 'guard']);
+    });
+
+    it('keeps prefix parameters when the route ignores its captures', async () => {
+      const router = new Router({
+        prefix: '/api/:version',
+        ignoreCaptures: true
+      });
+      router.param('version', async (value, ctx, next) => {
+        ctx.state.validated = value;
+        await next();
+      });
+      router.use(async (ctx, next) => {
+        ctx.state.prefix = ctx.params;
+        await next();
+      });
+      router.get('/items/:item', (ctx) => {
+        const { prefix, validated } = ctx.state;
+        const { captures } = ctx;
+        ctx.body = { prefix, validated, captures };
+      });
+
+      const { body } = await client(router).get('/api/v1/items/7').expect(200);
+      assert.deepStrictEqual(body.prefix, { version: 'v1' });
+      assert.strictEqual(body.validated, 'v1');
+      assert.deepStrictEqual(body.captures, []);
+    });
+
+    it('for the route that exclusive chose only', async () => {
+      const calls = { count: 0 };
+      const nested = new Router({ prefix: '/a' });
+      nested.use(guard(calls));
+      nested.get(/^\/s\/1$/, (ctx) => {
+        ctx.body = 'nested';
+      });
+      const parent = new Router({ exclusive: true });
+      parent.use(nested.routes());
+      parent.get('/s/:id', (ctx) => {
+        ctx.body = 'parent';
+      });
+
+      await client(parent)
+        .get('/s/1')
+        .set('Connection', 'close')
+        .expect(200, 'parent');
+      assert.strictEqual(calls.count, 0);
+    });
+
+    it('runs pathless and matched middleware once in registration order', async () => {
+      const seen: string[] = [];
+      const record =
+        (name: string): RouterMiddleware =>
+        (_ctx, next) => {
+          seen.push(name);
+          return next();
+        };
+      const router = new Router({ prefix: '/api' });
+      router.use('', record('empty path'));
+      router.use('/other', record('unrelated path'));
+      router.use(/^\/re$/, record('matched'));
+      router.use(record('first guard'), record('second guard'));
+      router.post(/^\/re$/, record('wrong method'));
+      router.get(/^\/re$/, record('route'), (ctx, next) => {
+        ctx.body = 'secret';
+        return next();
+      });
+      router.use(record('after the route'));
+
+      await client(router)
+        .get('/re')
+        .set('Connection', 'close')
+        .expect(200, 'secret');
+      assert.deepStrictEqual(seen, [
+        'empty path',
+        'matched',
+        'first guard',
+        'second guard',
+        'route',
+        'after the route'
+      ]);
+    });
+
+    it('three levels deep, and with exclusive by specificity', async () => {
+      const calls = { count: 0 };
+      const child = new Router();
+      child.get(/^\/re$/, (ctx) => {
+        ctx.body = 'secret';
+      });
+      const parent = new Router({ prefix: '/parent' });
+      parent.use(child.routes());
+      const grandparent = new Router({
+        prefix: '/top',
+        exclusive: 'specificity'
+      });
+      grandparent.use(guard(calls));
+      grandparent.use(parent.routes());
+      const agent = client(grandparent);
+
+      await agent.get('/re').set('Connection', 'close').expect(denied);
+      assert.strictEqual(calls.count, 1);
+      await agent
+        .get('/re')
+        .set('Connection', 'close')
+        .set('Authorization', 'yes')
+        .expect(200, 'secret');
+    });
+
+    it('for the routes of a router from another copy of this package', async () => {
+      const calls = { count: 0 };
+      const child = new Router();
+      child.use((_ctx, next) => next());
+      child.get('/secret', (ctx) => {
+        ctx.body = 'secret';
+      });
+      for (const layer of child.stack as unknown as Array<
+        Record<string, unknown>
+      >) {
+        delete layer.routers;
+        delete layer.hosts;
+        delete layer.parameterHandlers;
+        delete layer.pathless;
+      }
+
+      const parent = new Router({ prefix: '/api{/v1}' });
+      parent.use(guard(calls));
+      parent.use(child.routes());
+      const agent = client(parent, child);
+
+      await agent.get('/api/secret').set('Connection', 'close').expect(denied);
+      assert.strictEqual(calls.count, 1);
+      await agent
+        .get('/secret')
+        .set('Connection', 'close')
+        .expect(200, 'secret');
+    });
+
+    it('with a layer of another copy of this package on its stack', async () => {
+      const other = new Router();
+      other.get('/raw', (ctx) => {
+        ctx.body = 'raw';
+      });
+      const [layer] = other.stack;
+      for (const field of [
+        'routers',
+        'hosts',
+        'parameterHandlers',
+        'pathless'
+      ]) {
+        delete (layer as unknown as Record<string, unknown>)[field];
+      }
+
+      const router = new Router();
+      router.param('id', (_value, _ctx, next) => next());
+      router.stack.push(layer);
+      router.prefix('/v1');
+
+      await client(router)
+        .get('/v1/raw')
+        .set('Connection', 'close')
+        .expect(200, 'raw');
+    });
+
+    it('with the layers that a subclass adds in match()', async () => {
+      const seen: string[] = [];
+      const record =
+        (name: string): RouterMiddleware =>
+        (_ctx, next) => {
+          seen.push(name);
+          return next();
+        };
+      const fallback = new Router();
+      fallback.use('/re', record('added'));
+      class AddingRouter extends Router {
+        override match(path: string, method: string, host?: string) {
+          const result = super.match(path, method, host);
+          result.pathAndMethod.unshift(
+            ...fallback.match(path, method).pathAndMethod
+          );
+          return result;
+        }
+      }
+
+      const router = new AddingRouter({ prefix: '/api' });
+      router.use(record('guard'));
+      router.get(/^\/re$/, (ctx) => {
+        ctx.body = 'secret';
+      });
+
+      await client(router)
+        .get('/re')
+        .set('Connection', 'close')
+        .expect(200, 'secret');
+      assert.deepStrictEqual(seen, ['added', 'guard']);
+    });
+
+    it('runs the guard before a route a subclass moves to the front', async () => {
+      class PrioritizingRouter extends Router {
+        override match(path: string, method: string, host?: string) {
+          const result = super.match(path, method, host);
+          result.pathAndMethod = result.pathAndMethod.toReversed();
+          return result;
+        }
+      }
+
+      const calls = { count: 0 };
+      const router = new PrioritizingRouter({ prefix: '/api' });
+      router.use(guard(calls));
+      router.get('.:format', (ctx) => {
+        ctx.body = 'dynamic';
+      });
+      router.get('.json', (ctx) => {
+        ctx.body = 'static';
+      });
+
+      const agent = client(router);
+      await agent.get('/api.json').expect(denied);
+      await agent
+        .get('/api.json')
+        .set('Authorization', 'yes')
+        .expect(200, 'static');
+      assert.strictEqual(calls.count, 2);
+    });
+
+    it('on a subclass whose register() returns nothing', async () => {
+      class QuietRouter extends Router {
+        override register(...parameters: Parameters<Router['register']>) {
+          super.register(...parameters);
+          return this;
+        }
+      }
+
+      const calls = { count: 0 };
+      const router = new QuietRouter({ prefix: '/api{/v1}' });
+      router.use(guard(calls));
+      router.get('/secret', (ctx) => {
+        ctx.body = 'secret';
+      });
+
+      await client(router)
+        .get('/api/secret')
+        .set('Connection', 'close')
+        .expect(denied);
+      assert.strictEqual(calls.count, 1);
+    });
+
+    it('through a match() that a subclass overrides', async () => {
+      const calls = { count: 0 };
+      let matches = 0;
+      class CountingRouter extends Router {
+        override match(path: string, method: string) {
+          matches++;
+          return super.match(path, method);
+        }
+      }
+
+      const router = new CountingRouter({ prefix: '/api' });
+      router.use(guard(calls));
+      router.get(/^\/re$/, (ctx) => {
+        ctx.body = 'secret';
+      });
+
+      await client(router).get('/re').set('Connection', 'close').expect(denied);
+      assert.strictEqual(matches, 1);
+      assert.strictEqual(calls.count, 1);
+    });
+
+    it('not for the routes of another router', async () => {
+      const calls = { count: 0 };
+      const guarded = new Router({ prefix: '/api' });
+      guarded.use(guard(calls));
+      guarded.get(/^\/secret$/, (ctx) => {
+        ctx.body = 'secret';
+      });
+      const open = new Router();
+      open.get('/open', (ctx) => {
+        ctx.body = 'open';
+      });
+      const parent = new Router();
+      parent.use(guarded.routes(), open.routes());
+
+      await client(parent)
+        .get('/open')
+        .set('Connection', 'close')
+        .expect(200, 'open');
+      assert.strictEqual(calls.count, 0);
+    });
+  });
+
+  describe('router.use(path, fn)', () => {
+    it('whatever the case of the request path', async () => {
+      const calls = { count: 0 };
+      const child = new Router();
+      child.get('/x', (ctx) => {
+        ctx.body = 'secret';
+      });
+      const parent = new Router({ sensitive: true });
+      parent.use('/admin', guard(calls));
+      parent.use('/admin', child.routes());
+      parent.get(/^\/admin\/re$/i, (ctx) => {
+        ctx.body = 'secret';
+      });
+      const agent = client(parent);
+
+      for (const path of ['/admin/x', '/ADMIN/x', '/Admin/X', '/ADMIN/re']) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+    });
+
+    it('with a RegExp path, whatever the case of the request path', async () => {
+      const calls = { count: 0 };
+      const captures: (string | undefined)[][] = [];
+      const router = new Router();
+      router.use(/^\/(staff)\//, (ctx, next) => {
+        captures.push(ctx.captures ?? []);
+        return next();
+      });
+      router.use(/^\/admin/, guard(calls));
+      router.get('/admin/x', (ctx) => {
+        ctx.body = 'secret';
+      });
+      const agent = client(router);
+
+      for (const path of ['/admin/x', '/ADMIN/x']) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+
+      router.get('/staff/x', (ctx) => {
+        ctx.body = 'staff';
+      });
+      await agent.get('/STAFF/x').set('Connection', 'close').expect(200);
+      assert.deepStrictEqual(captures, [['STAFF']]);
+    });
+
+    it('with a RegExp path that excludes paths, as it is written', async () => {
+      const calls = { count: 0 };
+      const router = new Router({ sensitive: true });
+      router.use(/^\/(?!public(?:\/|$))/, guard(calls));
+      router.get('/public/:file', (ctx) => {
+        ctx.body = 'public';
+      });
+      router.get('/:tenant/:file', (ctx) => {
+        ctx.body = 'secret';
+      });
+      const agent = client(router);
+
+      for (const path of ['/PUBLIC/1', '/private/1']) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+
+      calls.count = 0;
+      await agent
+        .get('/public/1')
+        .set('Connection', 'close')
+        .expect(200, 'public');
+      assert.strictEqual(calls.count, 0);
+    });
+
+    it('when its function has a param property of its own', async () => {
+      const calls = { count: 0 };
+      const guardWithProperty = Object.assign(guard(calls), { param: 'x' });
+      const router = new Router({ prefix: '/api' });
+      router.use(guardWithProperty);
+      router.get(/^\/secret$/, (ctx) => {
+        ctx.body = 'secret';
+      });
+
+      await client(router)
+        .get('/secret')
+        .set('Connection', 'close')
+        .expect(denied);
+      assert.strictEqual(calls.count, 1);
+    });
+
+    it('with a RegExp path that has the g or y flag, on every request', async () => {
+      for (const path of [/^\/admin/g, /\/admin/y]) {
+        const calls = { count: 0 };
+        const router = new Router();
+        router.use(path, guard(calls));
+        router.get('/admin/x', (ctx) => {
+          ctx.body = 'secret';
+        });
+        const agent = client(router);
+
+        for (let index = 0; index < 3; index++) {
+          await agent.post('/admin/x').set('Connection', 'close').expect(404);
+          await agent.get('/admin/x').set('Connection', 'close').expect(denied);
+        }
+
+        assert.strictEqual(calls.count, 3, String(path));
+      }
+    });
+
+    it('with a trailing slash, for the path and below', async () => {
+      const calls = { count: 0 };
+      const router = new Router({ prefix: '/api' });
+      router.use('/admin/', guard(calls));
+      router.use(['/b/', '/c//'], guard(calls));
+      for (const path of ['/admin', '/admin/x', '/b/x', '/c/x']) {
+        router.get(path, (ctx) => {
+          ctx.body = 'secret';
+        });
+      }
+
+      router.get('/adminx', (ctx) => {
+        ctx.body = 'open';
+      });
+      const agent = client(router);
+
+      for (const path of [
+        '/api/admin',
+        '/api/admin/',
+        '/api/admin/x',
+        '/api/b/x',
+        '/api/c/x'
+      ]) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+
+      calls.count = 0;
+      await agent
+        .get('/api/adminx')
+        .set('Connection', 'close')
+        .expect(200, 'open');
+      assert.strictEqual(calls.count, 0);
+    });
+
+    it('with a trailing slash after a wildcard, as it is written', async () => {
+      const seen: string[] = [];
+      const router = new Router();
+      router.use(
+        ['/f/*w/', '/g/{*w}/', '/h/*"w"/', '/a/*w/b/'],
+        (ctx, next) => {
+          seen.push(ctx.params.w);
+          return next();
+        }
+      );
+      router.get('/g/*w', (ctx) => {
+        ctx.body = 'file';
+      });
+      router.get('/f/*w', (ctx) => {
+        ctx.body = 'file';
+      });
+
+      const agent = client(router);
+
+      router.get('/h/*w', (ctx) => {
+        ctx.body = 'file';
+      });
+
+      router.get('/a/*w', (ctx) => {
+        ctx.body = 'file';
+      });
+
+      for (const path of ['/f/a/b/', '/g/a/b/', '/h/a/b/', '/a/x/b//b']) {
+        await agent.get(path).set('Connection', 'close').expect(200, 'file');
+      }
+
+      assert.deepStrictEqual(seen, ['a/b', 'a/b', 'a/b', 'x']);
+    });
+
+    it('with an escape or a space in its path', async () => {
+      const calls = { count: 0 };
+      const router = new Router();
+      router.use('/my%20files', guard(calls));
+      router.use('/your files', guard(calls));
+      router.get('/:section/:id', (ctx) => {
+        ctx.body = ctx.params;
+      });
+      const agent = client(router);
+
+      for (const path of [
+        '/my%20files/1',
+        '/m%79%20files/1',
+        '/MY%20FILES/1',
+        '/your%20files/1',
+        '/%79our%20files/1'
+      ]) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+
+      calls.count = 0;
+      await agent
+        .get('/other%20files/1')
+        .set('Connection', 'close')
+        .expect(200, { section: 'other files', id: '1' });
+      assert.strictEqual(calls.count, 0);
+    });
+
+    it('for an encoded slash after its path', async () => {
+      const calls = { count: 0 };
+      const router = new Router();
+      router.use('/admin', guard(calls));
+      router.use('/caf%C3%A9', guard(calls));
+      router.get('/:dir', (ctx) => {
+        ctx.body = ctx.params;
+      });
+      const agent = client(router);
+
+      for (const path of ['/admin%2Fsecret', '/admin%2fsecret', '/caf%c3%a9']) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+    });
+
+    it('with its own parameters for a percent-encoded path', async () => {
+      const seen: Array<Record<string, string>> = [];
+      const router = new Router();
+      router.use('/admin/:id', (ctx, next) => {
+        seen.push({ ...ctx.params });
+        return next();
+      });
+      router.get('/:section/:id', (ctx) => {
+        ctx.body = ctx.params;
+      });
+      const agent = client(router);
+
+      for (const [path, id] of [
+        ['/admin/5', '5'],
+        ['/%61dmin/5', '5'],
+        ['/%61dmin/%2541', '%41'],
+        ['/admin/%2541', '%41']
+      ]) {
+        seen.length = 0;
+        await agent
+          .get(path)
+          .set('Connection', 'close')
+          .expect(200, { section: 'admin', id });
+        assert.deepStrictEqual(seen, [{ id }], path);
+      }
+    });
+
+    it('keeps decoded parameters when skipping an unrelated child router', async () => {
+      const childCalls = { count: 0 };
+      const child = new Router();
+      child.use(guard(childCalls));
+
+      const seen: Array<Record<string, string>> = [];
+      const parent = new Router();
+      parent.use('/other', child.routes());
+      parent.use('/admin/:id', (ctx, next) => {
+        seen.push({ ...ctx.params });
+        return next();
+      });
+      parent.get('/:section/:id', (ctx) => {
+        ctx.body = ctx.params;
+      });
+
+      await client(parent)
+        .get('/%61dmin/5')
+        .expect(200, { section: 'admin', id: '5' });
+      assert.deepStrictEqual(seen, [{ id: '5' }]);
+      assert.strictEqual(childCalls.count, 0);
+    });
+
+    it('with a parameter, for an encoded slash in the parameter', async () => {
+      const calls = { count: 0 };
+      const router = new Router();
+      router.use('/:tenant/a@b', guard(calls));
+      router.use('/café/:id/edit', guard(calls));
+      router.get('/:tenant/:page', (ctx) => {
+        ctx.body = ctx.params;
+      });
+      router.get('/:a/:b/:c', (ctx) => {
+        ctx.body = ctx.params;
+      });
+      const agent = client(router);
+
+      for (const path of [
+        '/t/a%40b',
+        '/t%2Fx/a%40b',
+        '/caf%C3%A9/1%2F2/edit',
+        '/caf%c3%a9/1/edit'
+      ]) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+    });
+
+    it('for a percent-encoded path that a route decodes', async () => {
+      const calls = { count: 0 };
+      const router = new Router();
+      router.use('/admin', guard(calls));
+      router.get('/:section/:page', (ctx) => {
+        ctx.body = ctx.params;
+      });
+      router.get('/:page', (ctx) => {
+        ctx.body = ctx.params;
+      });
+      const agent = client(router);
+
+      for (const path of [
+        '/admin/x',
+        '/%61dmin/x',
+        '/%41DMIN/x',
+        '/adm%69n/x%ZZ',
+        '/admin%2Fx'
+      ]) {
+        calls.count = 0;
+        await agent.get(path).set('Connection', 'close').expect(denied);
+        assert.strictEqual(calls.count, 1, path);
+      }
+
+      calls.count = 0;
+      await agent
+        .get('/%2561dmin/x')
+        .set('Connection', 'close')
+        .expect(200, { section: '%61dmin', page: 'x' });
+      assert.strictEqual(calls.count, 0);
+    });
+  });
+
+  describe('the host of a nested router', () => {
+    it('is the only host its routes are served for', async () => {
+      const admin = new Router({ host: 'admin.example.com' });
+      admin.get('/panel', (ctx) => {
+        ctx.body = 'panel';
+      });
+      const inner = new Router({ host: /^admin\./g });
+      inner.get('/inner', (ctx) => {
+        ctx.body = 'inner';
+      });
+      admin.use(inner.routes());
+      const parent = new Router();
+      parent.use('/n', admin.routes());
+      parent.get('/open', (ctx) => {
+        ctx.body = 'open';
+      });
+      const agent = client(parent);
+
+      for (let index = 0; index < 2; index++) {
+        for (const path of ['/n/panel', '/n/inner']) {
+          await agent
+            .get(path)
+            .set('Connection', 'close')
+            .set('Host', 'admin.example.com')
+            .expect(200);
+          await agent
+            .get(path)
+            .set('Connection', 'close')
+            .set('Host', 'www.example.com')
+            .expect(404);
+        }
+      }
+
+      await agent
+        .get('/open')
+        .set('Connection', 'close')
+        .set('Host', 'www.example.com')
+        .expect(200, 'open');
+    });
+
+    it('a RegExp host with the g flag matches every request', async () => {
+      const router = new Router({ host: /^admin\./g });
+      router.get('/panel', (ctx) => {
+        ctx.body = 'panel';
+      });
+      const agent = client(router);
+
+      for (let index = 0; index < 3; index++) {
+        await agent
+          .get('/panel')
+          .set('Connection', 'close')
+          .set('Host', 'admin.example.com')
+          .expect(200, 'panel');
+      }
+    });
+  });
+
+  function itemsRouter(prefix?: string) {
+    const router = new Router({ prefix });
+    router.use(async (ctx, next) => {
+      ctx.state.prefix = ctx.params;
+      await next();
+    });
+    router.get('/items/:item', (ctx) => {
+      const { prefix } = ctx.state;
+      const { item } = ctx.params;
+      ctx.body = { prefix, item };
+    });
+    return router;
+  }
+
+  it('validates only parameters still declared after replacing the prefix', async () => {
+    const validate = createParameterValidationMiddleware('version', /^v\d+$/);
+    const router = itemsRouter('/api{/:version}').param('version', validate);
+    router.get('/posts{/:version}', (ctx) => {
+      ctx.body = 'posts';
+    });
+    const agent = client(router);
+
+    router.prefix('/v2');
+    await agent.get('/v2/items/7').expect(200);
+    await agent.get('/v2/posts').expect(400);
+    await agent.get('/v2/posts/v1').expect(200, 'posts');
+
+    router.prefix('/api{/:version}');
+    await agent.get('/api/items/7').expect(400);
+    await agent.get('/api/v1/items/7').expect(200);
+  });
+
+  describe('optional prefix parameters', () => {
+    const omitted = {};
+    const unversioned = { prefix: omitted, item: '7' };
+    const version = createParameterValidationMiddleware('version', /^v\d+$/);
+
+    it('validates the version once even when omitted', async ({ mock }) => {
+      const router = itemsRouter('/api{/:version}');
+      const validate = mock.fn(version);
+      router.param('version', validate);
+      const agent = client(router);
+
+      await agent.get('/api/items/7').expect(400);
+      const prefix = { version: 'v1' };
+      await agent.get('/api/v1/items/7').expect(200, { prefix, item: '7' });
+      await agent.get('/api/wrong/items/7').expect(400);
+      const values = validate.mock.calls.map((call) => call.arguments[0]);
+      assert.deepStrictEqual(values, [undefined, 'v1', 'wrong']);
+    });
+
+    it('ignores a version captured only by the parent', async ({ mock }) => {
+      const child = itemsRouter('/api{/:version}');
+      const record = mock.fn();
+      child.param('version', async (value, _ctx, next) => {
+        record(value);
+        await next();
+      });
+      const parent = new Router();
+      parent.use('/:service/:version', (_ctx, next) => next());
+      parent.use(child.routes());
+
+      const agent = client(parent);
+      const prefix = { service: 'api' };
+      await agent.get('/api/items/7').expect(200, { prefix, item: '7' });
+      assert.deepStrictEqual(record.mock.calls[0].arguments, [undefined]);
+    });
+
+    it('separates an optional mount parameter from a route with the same name', async () => {
+      const child = itemsRouter();
+      const parent = new Router().use('/api{/:item}', child.routes());
+      const agent = client(parent);
+      const prefix = { item: 'v1' };
+      await agent.get('/api/items/7').expect(200, unversioned);
+      await agent.get('/api/v1/items/7').expect(200, { prefix, item: '7' });
+    });
+  });
+
+  describe('prefix parameters', () => {
+    it('keep the value of the prefix when the route uses the name again', async () => {
+      const seen: Array<Record<string, string>> = [];
+      const router = new Router({ prefix: '/users/:id' });
+      router.use((ctx, next) => {
+        seen.push({ ...ctx.params });
+        return next();
+      });
+      router.get('/posts/:id', (ctx) => {
+        ctx.body = ctx.params;
+      });
+
+      await client(router)
+        .get('/users/5/posts/9')
+        .set('Connection', 'close')
+        .expect(200, { id: '9' });
+      assert.deepStrictEqual(seen, [{ id: '5' }]);
+    });
+
+    it('are read as the route reads them from a percent-encoded path', async () => {
+      const seen: Array<Record<string, string>> = [];
+      const router = new Router();
+      router.use('/u/:name', (ctx, next) => {
+        seen.push({ ...ctx.params });
+        return next();
+      });
+      router.get('/:kind/:name', (ctx) => {
+        ctx.body = ctx.params;
+      });
+
+      await client(router)
+        .get('/%75/a%2Fb')
+        .set('Connection', 'close')
+        .expect(200, { kind: 'u', name: 'a/b' });
+      assert.deepStrictEqual(seen, [{ name: 'a/b' }]);
+    });
+  });
+
+  describe('RegExp routes with the g or y flag', () => {
+    it('match from the start of the path on every request', async () => {
+      const router = new Router();
+      router.get(/\/reports\/\d+/y, (ctx) => {
+        ctx.body = 'report';
+      });
+      router.get(/^\/files\/(\w+)/g, (ctx) => {
+        ctx.body = ctx.captures;
+      });
+      const agent = client(router);
+
+      for (let index = 0; index < 3; index++) {
+        await agent
+          .get('/reports/1')
+          .set('Connection', 'close')
+          .expect(200, 'report');
+        await agent.get('/x/reports/1').set('Connection', 'close').expect(404);
+        await agent
+          .get('/files/a')
+          .set('Connection', 'close')
+          .expect(200, ['a']);
+      }
+    });
+  });
+
+  it('a router can be mounted in itself', async () => {
+    const router = new Router();
+    router.get('/users', (ctx) => {
+      ctx.body = 'users';
+    });
+    router.use('/v2', router.routes());
+    const agent = client(router);
+
+    assert.deepStrictEqual(
+      router.stack.map((layer) => layer.path),
+      ['/users', '/v2/users']
+    );
+    await agent
+      .get('/v2/users')
+      .set('Connection', 'close')
+      .expect(200, 'users');
+  });
+
+  it('router.url() does not make a path another host', () => {
+    const router = new Router();
+    router.get('page', '/:a/:b', () => {});
+
+    assert.strictEqual(
+      Router.url('/:a/:b', { a: '', b: 'evil.example' }),
+      '/evil.example'
+    );
+    assert.strictEqual(
+      router.url('page', { a: '', b: 'evil.example' }),
+      '/evil.example'
+    );
+    assert.strictEqual(Router.url('/users/:id', { id: 3 }), '/users/3');
+    assert.strictEqual(
+      Router.url('//cdn.example.com/:file', { file: 'x' }),
+      '//cdn.example.com/x'
+    );
+    assert.strictEqual(Router.url('/{:lang}/docs', {}), '//docs');
+    assert.strictEqual(
+      Router.url('//cdn.example.com/:file', { file: 'x', unused: '' }),
+      '//cdn.example.com/x'
+    );
+  });
+
+  it('a frozen RegExp path or host is matched without being written to', async () => {
+    const router = new Router({ host: Object.freeze(/^127\./) });
+    router.use(Object.freeze(/^\/admin/), (ctx) => {
+      ctx.status = 401;
+    });
+    router.get(Object.freeze(/^\/open$/), (ctx) => {
+      ctx.body = 'open';
+    });
+    router.get('/admin/x', (ctx) => {
+      ctx.body = 'secret';
+    });
+    const agent = client(router);
+
+    await agent.get('/open').set('Connection', 'close').expect(200, 'open');
+    await agent.get('/ADMIN/x').set('Connection', 'close').expect(401);
+  });
+
+  it('validates *rest before middleware', async ({ mock }) => {
+    const router = new Router({ prefix: '/api/*rest' });
+    const rest = createParameterValidationMiddleware('rest', /^a\/b$/);
+    const validate = mock.fn(rest);
+    const calls = { count: 0 };
+    router.param('rest', validate);
+    router.use(guard(calls));
+    router.get('/items/:item', (ctx) => {
+      ctx.body = ctx.params;
+    });
+    const agent = client(router);
+
+    await agent.get('/api/wrong/items/7').expect(400);
+    assert.strictEqual(calls.count, 0);
+    await agent
+      .get('/api/a/b/items/7')
+      .set('Authorization', 'yes')
+      .expect(200, { rest: 'a/b', item: '7' });
+    assert.strictEqual(validate.mock.callCount(), 2);
+  });
+
+  it('router.param() does not run for the wildcard of pathless middleware', async () => {
+    const seen: unknown[] = [];
+    const router = new Router();
+    router.param('rest', (value, _ctx, next) => {
+      seen.push(value);
+      return next();
+    });
+    router.use((_ctx, next) => next());
+    router.get('/x', (ctx) => {
+      ctx.body = 'x';
+    });
+    router.prefix('/api{/v1}');
+
+    await client(router).get('/api/x').set('Connection', 'close').expect(200);
+    assert.deepStrictEqual(seen, []);
+  });
+
+  it('router.stack can still be serialized', () => {
+    const child = new Router({ prefix: '/a', host: 'example.com' });
+    child.param('id', (_value, _ctx, next) => next());
+    child.use((_ctx, next) => next());
+    child.get('/:id', () => {});
+    const parent = new Router().use(child.routes());
+
+    assert.doesNotThrow(() => JSON.stringify(parent.stack));
   });
 });
