@@ -1,34 +1,32 @@
-import type { UrlObject } from 'node:url';
-import { parse as parseUrl, format as formatUrl } from 'node:url';
+import type { DefaultState, DefaultContext } from 'koa';
+import type { Key } from 'path-to-regexp';
 import type {
-  DefaultState,
-  DefaultContext,
+  Captures,
+  Host,
+  LayerMiddleware,
   LayerOptions,
+  RouteName,
+  RouteParams,
+  RoutePath,
   RouterMiddleware,
-  RouterParameterMiddleware,
-  UrlOptions
+  RouterParameterMiddleware
 } from './types';
-import type { Key } from './utils/path-to-regexp-wrapper';
+import {
+  MIDDLEWARE_BOUNDARIES,
+  MIDDLEWARE_WILDCARD,
+  MIDDLEWARE_WILDCARD_PATH,
+  PREFIX_SYNTAX
+} from './constants';
 import {
   compilePathToRegexp,
-  compilePath,
-  parsePath,
-  normalizeLayerOptionsToPathToRegexp
-} from './utils/path-to-regexp-wrapper';
-import { safeDecodeURIComponent } from './utils/safe-decode-uri-components';
-
-/**
- * Extended middleware with param metadata
- * @internal
- */
-type ParameterMiddleware<
-  StateT = DefaultState,
-  ContextT = DefaultContext,
-  BodyT = unknown
-> = RouterMiddleware<StateT, ContextT, BodyT> & {
-  param?: string;
-  _originalFn?: RouterParameterMiddleware<StateT, ContextT, BodyT>;
-};
+  createParamMiddleware,
+  generateUrl,
+  normalizeHttpMethods,
+  normalizeLayerOptionsToPathToRegexp,
+  normalizeMiddleware,
+  safeDecodeURIComponent,
+  testRegExp
+} from './utils';
 
 /**
  * Layer class represents a single route or middleware layer.
@@ -36,23 +34,28 @@ type ParameterMiddleware<
  *
  * @typeParam StateT - Custom state type extending Koa's DefaultState
  * @typeParam ContextT - Custom context type extending Koa's DefaultContext
- * @typeParam BodyT - Response body type
  */
-export default class Layer<
-  StateT = DefaultState,
-  ContextT = DefaultContext,
-  BodyT = unknown
-> {
+export default class Layer<StateT = DefaultState, ContextT = DefaultContext> {
   opts: LayerOptions;
-  name: string | undefined;
+  name: RouteName | undefined;
   methods: string[];
   paramNames: Key[];
-  stack: Array<
-    | RouterMiddleware<StateT, ContextT, BodyT>
-    | ParameterMiddleware<StateT, ContextT, BodyT>
-  >;
-  path: string | RegExp;
+  stack: LayerMiddleware<StateT, ContextT>[];
+  path: RoutePath;
   regexp!: RegExp;
+
+  /** @internal */
+  private _insensitiveRegexp?: RegExp;
+  private _internalWildcard?: Key;
+
+  /** @internal */
+  pathless = false;
+
+  /** @internal */
+  routers: symbol[] = [];
+
+  /** @internal */
+  hosts: Host[] = [];
 
   /**
    * Initialize a new routing Layer with given `method`, `path`, and `middleware`.
@@ -64,75 +67,22 @@ export default class Layer<
    * @private
    */
   constructor(
-    path: string | RegExp,
+    path: RoutePath,
     methods: string[],
     middleware:
-      | RouterMiddleware<StateT, ContextT, BodyT>
-      | Array<RouterMiddleware<StateT, ContextT, BodyT>>,
+      | RouterMiddleware<StateT, ContextT>
+      | Array<RouterMiddleware<StateT, ContextT>>,
     options: LayerOptions = {}
   ) {
-    this.opts = options;
+    this.methods = normalizeHttpMethods(methods);
+    const isMiddleware = this.methods.length === 0;
+    this.opts = { ...options };
+    if (isMiddleware) this.opts.sensitive = false;
     this.name = this.opts.name || undefined;
-
-    this.methods = this._normalizeHttpMethods(methods);
-
-    this.stack = this._normalizeAndValidateMiddleware(
-      middleware,
-      methods,
-      path
-    );
-
+    this.stack = normalizeMiddleware(middleware, methods, this.name || path);
     this.path = path;
     this.paramNames = [];
     this._configurePathMatching();
-  }
-
-  /**
-   * Normalize HTTP methods and add automatic HEAD support for GET
-   * @private
-   */
-  private _normalizeHttpMethods(methods: string[]): string[] {
-    const normalizedMethods: string[] = [];
-
-    for (const method of methods) {
-      const upperMethod = method.toUpperCase();
-      normalizedMethods.push(upperMethod);
-
-      if (upperMethod === 'GET') {
-        normalizedMethods.unshift('HEAD');
-      }
-    }
-
-    return normalizedMethods;
-  }
-
-  /**
-   * Normalize middleware to array and validate all are functions
-   * @private
-   */
-  private _normalizeAndValidateMiddleware(
-    middleware:
-      | RouterMiddleware<StateT, ContextT, BodyT>
-      | Array<RouterMiddleware<StateT, ContextT, BodyT>>,
-    methods: string[],
-    path: string | RegExp
-  ): Array<RouterMiddleware<StateT, ContextT, BodyT>> {
-    const middlewareArray = Array.isArray(middleware)
-      ? middleware
-      : [middleware];
-
-    for (const middlewareFunction of middlewareArray) {
-      const middlewareType = typeof middlewareFunction;
-
-      if (middlewareType !== 'function') {
-        const routeIdentifier = this.opts.name || path;
-        throw new Error(
-          `${methods.toString()} \`${routeIdentifier}\`: \`middleware\` must be a function, not \`${middlewareType}\``
-        );
-      }
-    }
-
-    return middlewareArray;
   }
 
   /**
@@ -140,25 +90,35 @@ export default class Layer<
    * @private
    */
   private _configurePathMatching(): void {
-    if (this.opts.pathAsRegExp === true) {
-      this.regexp =
-        this.path instanceof RegExp
-          ? this.path
-          : new RegExp(this.path as string);
-    } else if (this.path || this.path === '') {
-      this._configurePathToRegexp();
+    const { path } = this;
+    if (path instanceof RegExp) {
+      this.regexp = path;
+      const needsFallback = this.methods.length === 0 && !path.ignoreCase;
+      if (needsFallback) {
+        this._insensitiveRegexp = new RegExp(path.source, `${path.flags}i`);
+      }
+      return;
     }
+    if (typeof path !== 'string') return;
+    if (this.opts.pathAsRegExp) {
+      this.regexp = new RegExp(path);
+      return;
+    }
+    this._configurePathToRegexp(path);
   }
 
-  /**
-   * Configure path-to-regexp for string paths
-   * @private
-   */
-  private _configurePathToRegexp(): void {
+  private _configurePathToRegexp(path: string): void {
     const options = normalizeLayerOptionsToPathToRegexp(this.opts);
-    const { regexp, keys } = compilePathToRegexp(this.path as string, options);
+    const { regexp, keys } = compilePathToRegexp(path, options);
     this.regexp = regexp;
     this.paramNames = keys;
+
+    const wildcard = this.opts.ignoreWildcardParameter;
+    if (wildcard === undefined) return;
+
+    const last = [...new Set(keys)].at(-1);
+    const isInternal = last?.type === 'wildcard' && last.name === wildcard;
+    this._internalWildcard = isInternal ? last : undefined;
   }
 
   /**
@@ -169,7 +129,11 @@ export default class Layer<
    * @private
    */
   match(path: string): boolean {
-    return this.regexp.test(path);
+    if (testRegExp(this.regexp, path)) return true;
+    return (
+      this._insensitiveRegexp !== undefined &&
+      testRegExp(this._insensitiveRegexp, path)
+    );
   }
 
   /**
@@ -178,33 +142,40 @@ export default class Layer<
    * @param _path - Request path (not used, kept for API compatibility)
    * @param captures - Captured values from regexp
    * @param existingParams - Existing params to merge with
+   * @param isDecoded - Captures are already decoded
    * @returns Parameter map
    * @private
    */
   params(
     _path: string,
-    captures: string[],
-    existingParameters: Record<string, string> = {}
-  ): Record<string, string> {
-    const parameterValues = { ...existingParameters };
+    captures: Captures,
+    existingParameters?: RouteParams,
+    isDecoded = false
+  ): RouteParams {
+    const params = this._inheritedParams(captures, existingParameters);
+    captures.forEach((value, index) => {
+      const key = this.paramNames[index];
+      const skip = !key || key === this._internalWildcard || !value;
+      if (skip) return;
+      params[key.name] = isDecoded ? value : safeDecodeURIComponent(value);
+    });
+    return params;
+  }
 
-    for (const [captureIndex, capturedValue] of captures.entries()) {
-      const parameterDefinition = this.paramNames[captureIndex];
+  private _inheritedParams(
+    captures: Captures,
+    existingParameters?: RouteParams
+  ): RouteParams {
+    const inherited = { ...existingParameters };
+    if (!existingParameters) return inherited;
 
-      if (parameterDefinition && capturedValue && capturedValue.length > 0) {
-        const parameterName = parameterDefinition.name;
-        if (
-          this.opts.ignoreWildcardParameter === parameterName &&
-          parameterDefinition.type === 'wildcard'
-        ) {
-          continue;
-        }
-
-        parameterValues[parameterName] = safeDecodeURIComponent(capturedValue);
-      }
-    }
-
-    return parameterValues;
+    captures.forEach((value, index) => {
+      if (value) return;
+      const key = this.paramNames[index];
+      const omitted = key && key !== this._internalWildcard;
+      if (omitted) delete inherited[key.name];
+    });
+    return inherited;
   }
 
   /**
@@ -214,13 +185,33 @@ export default class Layer<
    * @returns Array of captured values
    * @private
    */
-  captures(path: string): string[] {
-    if (this.opts.ignoreCaptures) {
-      return [];
-    }
+  captures(path: string, route?: Layer<StateT, ContextT>): Captures {
+    if (this.opts.ignoreCaptures) return [];
 
-    const match = path.match(this.regexp);
-    return match ? match.slice(1) : [];
+    const source = route ?? this;
+    let regexp = source.regexp;
+    const fallback = source._insensitiveRegexp;
+    const useFallback = fallback && !testRegExp(regexp, path);
+    if (useFallback) regexp = fallback;
+    if (regexp.lastIndex !== 0) regexp.lastIndex = 0;
+
+    const match = regexp.exec(path);
+    if (!match) return [];
+    const captures = match.slice(1);
+    if (!route) return captures;
+    return this._prefixCaptures(captures, route.paramNames);
+  }
+
+  private _prefixCaptures(captures: Captures, routeKeys: Key[]) {
+    const values = new Map<Key, string | undefined>();
+    routeKeys.forEach((key, index) => {
+      const value = values.get(key) ?? captures[index];
+      values.set(key, value);
+    });
+    const keys = new Set(this.paramNames);
+    if (this._internalWildcard) keys.delete(this._internalWildcard);
+    const prefix = [...values.values()].slice(0, keys.size);
+    return prefix;
   }
 
   /**
@@ -240,153 +231,7 @@ export default class Layer<
    * @private
    */
   url(...arguments_: unknown[]): string {
-    if (this.path instanceof RegExp) {
-      throw new TypeError(
-        'Cannot generate URL for routes defined with RegExp paths. Use string paths with named parameters instead.'
-      );
-    }
-
-    const { params, options } = this._parseUrlArguments(arguments_);
-
-    const cleanPath = this.path.replaceAll('(.*)', '');
-
-    const pathCompiler = compilePath(cleanPath, {
-      encode: encodeURIComponent,
-      ...options
-    });
-
-    const parameterReplacements = this._buildParamReplacements(
-      params,
-      cleanPath
-    );
-
-    const generatedUrl = pathCompiler(parameterReplacements);
-
-    if (options && options.query) {
-      return this._addQueryString(generatedUrl, options.query);
-    }
-
-    return generatedUrl;
-  }
-
-  /**
-   * Parse url() arguments into params and options
-   * Supports multiple call signatures:
-   * - url({ id: 1 })
-   * - url(1, 2, 3)
-   * - url({ query: {...} })
-   * - url({ id: 1 }, { query: {...} })
-   * @private
-   */
-  private _parseUrlArguments(allArguments: unknown[]): {
-    params: Record<string, unknown> | unknown[];
-    options?: UrlOptions;
-  } {
-    let parameters: Record<string, unknown> | unknown[] =
-      (allArguments[0] as Record<string, unknown>) ?? {};
-    let options: UrlOptions | undefined = allArguments[1] as
-      | UrlOptions
-      | undefined;
-
-    if (typeof parameters !== 'object' || parameters === null) {
-      const argumentsList = [...allArguments];
-      const lastArgument = argumentsList.at(-1);
-
-      if (typeof lastArgument === 'object' && lastArgument !== null) {
-        options = lastArgument as UrlOptions;
-        parameters = argumentsList.slice(0, -1);
-      } else {
-        parameters = argumentsList;
-      }
-    } else if (parameters && !options) {
-      const parameterKeys = Object.keys(parameters);
-      const isOnlyOptions =
-        parameterKeys.length === 1 && parameterKeys[0] === 'query';
-
-      if (isOnlyOptions) {
-        options = parameters as UrlOptions;
-        parameters = {};
-      } else if ('query' in parameters && parameters.query) {
-        const { query, ...restParameters } = parameters;
-        options = { query: query as Record<string, unknown> | string };
-        parameters = restParameters;
-      }
-    }
-
-    return { params: parameters, options };
-  }
-
-  /**
-   * Build parameter replacements for URL generation
-   * @private
-   */
-  private _buildParamReplacements(
-    parameters: Record<string, unknown> | unknown[],
-    cleanPath: string
-  ): Record<string, string> {
-    const { tokens } = parsePath(cleanPath);
-    const hasNamedParameters = tokens.some(
-      (token) => 'name' in token && token.name
-    );
-    const parameterReplacements: Record<string, string> = {};
-
-    if (Array.isArray(parameters)) {
-      let parameterIndex = 0;
-
-      for (const token of tokens) {
-        if ('name' in token && token.name) {
-          parameterReplacements[token.name] = String(
-            parameters[parameterIndex++]
-          );
-        }
-      }
-    } else if (
-      hasNamedParameters &&
-      typeof parameters === 'object' &&
-      !('query' in parameters)
-    ) {
-      for (const [parameterName, parameterValue] of Object.entries(
-        parameters
-      )) {
-        parameterReplacements[parameterName] = String(parameterValue);
-      }
-    }
-
-    return parameterReplacements;
-  }
-
-  /**
-   * Add query string to URL
-   * @private
-   */
-  private _addQueryString(
-    baseUrl: string,
-    query: Record<string, unknown> | string
-  ): string {
-    const parsed = parseUrl(baseUrl);
-    const urlObject: UrlObject = {
-      ...parsed,
-      query: parsed.query ?? undefined
-    };
-
-    if (typeof query === 'string') {
-      urlObject.search = query;
-      urlObject.query = undefined;
-    } else {
-      urlObject.search = undefined;
-      urlObject.query = query as Record<
-        string,
-        | string
-        | number
-        | boolean
-        | readonly string[]
-        | readonly number[]
-        | readonly boolean[]
-        | null
-      >;
-    }
-
-    return formatUrl(urlObject);
+    return generateUrl(this.path, arguments_);
   }
 
   /**
@@ -413,124 +258,26 @@ export default class Layer<
    */
   param(
     parameterName: string,
-    parameterHandler: RouterParameterMiddleware<StateT, ContextT, BodyT>
-  ): Layer<StateT, ContextT, BodyT> {
-    const middlewareStack = this.stack;
-    const routeParameterNames = this.paramNames;
-
-    const parameterMiddleware = this._createParamMiddleware(
-      parameterName,
-      parameterHandler
-    );
-
-    const parameterNamesList = routeParameterNames.map(
-      (parameterDefinition) => parameterDefinition.name
-    );
-
-    const parameterPosition = parameterNamesList.indexOf(parameterName);
-
-    if (parameterPosition !== -1) {
-      this._insertParamMiddleware(
-        middlewareStack,
-        parameterMiddleware,
-        parameterNamesList,
-        parameterPosition
-      );
+    parameterHandler: RouterParameterMiddleware<StateT, ContextT>
+  ): this {
+    const positions = new Map<string, number>();
+    for (const key of this.paramNames) {
+      const skip = key === this._internalWildcard || positions.has(key.name);
+      if (!skip) positions.set(key.name, positions.size);
     }
+    const position = positions.get(parameterName);
+    if (position === undefined) return this;
 
+    // Keep handlers in URL order, before regular middleware.
+    const index = this.stack.findIndex((handler) => {
+      if (!handler.param) return true;
+      const current = positions.get(handler.param);
+      return current !== undefined && current > position;
+    });
+    const middleware = createParamMiddleware(parameterName, parameterHandler);
+    const insertAt = index === -1 ? this.stack.length : index;
+    this.stack.splice(insertAt, 0, middleware);
     return this;
-  }
-
-  /**
-   * Create param middleware with deduplication tracking
-   * @private
-   */
-  private _createParamMiddleware(
-    parameterName: string,
-    parameterHandler: RouterParameterMiddleware<StateT, ContextT, BodyT>
-  ): ParameterMiddleware<StateT, ContextT, BodyT> {
-    // Create a wrapper middleware that handles param deduplication
-    const middleware = ((
-      context: Parameters<RouterMiddleware<StateT, ContextT, BodyT>>[0] & {
-        params: Record<string, string>;
-        _matchedParams?: WeakMap<object, Map<string, string>>;
-      },
-      next: Parameters<RouterMiddleware<StateT, ContextT, BodyT>>[1]
-    ) => {
-      if (!context._matchedParams) {
-        context._matchedParams = new WeakMap();
-      }
-
-      const parameterValue = context.params[parameterName];
-      const matchedParameters =
-        context._matchedParams.get(parameterHandler) ??
-        new Map<string, string>();
-      const hasMatchedParameter = matchedParameters.has(parameterName);
-      const matchedValue = matchedParameters.get(parameterName);
-      const hasMatchedValue =
-        hasMatchedParameter && matchedValue === parameterValue;
-      if (hasMatchedValue) {
-        return next();
-      }
-
-      matchedParameters.set(parameterName, parameterValue);
-      context._matchedParams.set(parameterHandler, matchedParameters);
-
-      return parameterHandler(parameterValue, context, next);
-    }) as ParameterMiddleware<StateT, ContextT, BodyT>;
-
-    middleware.param = parameterName;
-    middleware._originalFn = parameterHandler;
-
-    return middleware;
-  }
-
-  /**
-   * Insert param middleware at the correct position in the stack
-   * @private
-   */
-  private _insertParamMiddleware(
-    middlewareStack: Array<
-      | RouterMiddleware<StateT, ContextT, BodyT>
-      | ParameterMiddleware<StateT, ContextT, BodyT>
-    >,
-    parameterMiddleware: ParameterMiddleware<StateT, ContextT, BodyT>,
-    parameterNamesList: string[],
-    currentParameterPosition: number
-  ): void {
-    let isInserted = false;
-
-    for (
-      let stackIndex = 0;
-      stackIndex < middlewareStack.length;
-      stackIndex++
-    ) {
-      const existingMiddleware = middlewareStack[
-        stackIndex
-      ] as ParameterMiddleware<StateT, ContextT, BodyT>;
-
-      if (!existingMiddleware.param) {
-        // Insert before first non-param middleware
-        middlewareStack.splice(stackIndex, 0, parameterMiddleware);
-        isInserted = true;
-        break;
-      }
-
-      const existingParameterPosition = parameterNamesList.indexOf(
-        existingMiddleware.param
-      );
-      if (existingParameterPosition > currentParameterPosition) {
-        // Insert before param middleware that comes later in the URL
-        middlewareStack.splice(stackIndex, 0, parameterMiddleware);
-        isInserted = true;
-        break;
-      }
-    }
-
-    // If not inserted yet, append to the end of the stack
-    if (!isInserted) {
-      middlewareStack.push(parameterMiddleware);
-    }
   }
 
   /**
@@ -540,84 +287,52 @@ export default class Layer<
    * @returns This layer instance
    * @private
    */
-  setPrefix(prefixPath: string): Layer<StateT, ContextT, BodyT> {
-    if (typeof this.path !== 'string') {
-      return this;
-    }
+  setPrefix(prefixPath: string): this {
+    if (typeof this.path !== 'string') return this;
 
-    this.path = this._applyPrefix(prefixPath);
-
-    this._reconfigurePathMatching(prefixPath);
-
+    this.path = this._applyPrefix(this.path, prefixPath);
+    this._reconfigurePathMatching(this.path, prefixPath);
     return this;
   }
 
-  /**
-   * Apply prefix to the current path
-   * @private
-   */
-  private _applyPrefix(prefixPath: string): string {
-    const isRootPath = this.path === '/';
-    const isStrictMode = this.opts.strict === true;
-    const isPrefixHasParameters = prefixPath.includes(':');
-    const isPathIsRawRegex =
-      this.opts.pathAsRegExp === true && typeof this.path === 'string';
+  private _applyPrefix(path: string, prefix: string): string {
+    const replaceRoot = path === '/' && this.opts.strict !== true;
+    if (replaceRoot) return prefix;
 
-    if (isPrefixHasParameters && isPathIsRawRegex) {
-      const currentPath = this.path as string;
-      const middlewareBoundary = [
-        String.raw`(?:\/|$)`,
-        String.raw`(?:\\\/|$)`
-      ].find((boundary) => currentPath.endsWith(boundary));
+    const needsWildcard =
+      this.opts.pathAsRegExp === true && PREFIX_SYNTAX.test(prefix);
+    if (!needsWildcard) return prefix + path;
 
-      if (middlewareBoundary) {
-        this.path = `${currentPath.slice(0, -middlewareBoundary.length)}{/*rest}`;
-        this.opts.pathAsRegExp = false;
-        this.opts.ignoreWildcardParameter = 'rest';
-      }
-    }
+    const boundary = MIDDLEWARE_BOUNDARIES.find((suffix) =>
+      path.endsWith(suffix)
+    );
+    if (!boundary) return prefix + path;
 
-    if (isRootPath && !isStrictMode) {
-      return prefixPath;
-    }
-
-    return `${prefixPath}${this.path}`;
+    this.opts.pathAsRegExp = false;
+    this.opts.ignoreWildcardParameter = MIDDLEWARE_WILDCARD;
+    return prefix + path.slice(0, -boundary.length) + MIDDLEWARE_WILDCARD_PATH;
   }
 
-  /**
-   * Reconfigure path matching after prefix is applied
-   * @private
-   */
-  private _reconfigurePathMatching(prefixPath: string): void {
-    const isTreatAsRegExp = this.opts.pathAsRegExp === true;
-    const prefixHasParameters = prefixPath && prefixPath.includes(':');
+  private _reconfigurePathMatching(path: string, prefix: string): void {
+    const keepRegExp = this.opts.pathAsRegExp && !prefix.includes(':');
+    if (keepRegExp) {
+      const pattern = path.startsWith('^') ? path : `^${path}`;
+      this.regexp = new RegExp(pattern, this.opts.sensitive ? '' : 'i');
+      return;
+    }
 
-    if (prefixHasParameters && isTreatAsRegExp) {
-      const options = normalizeLayerOptionsToPathToRegexp(this.opts);
-      const { regexp, keys } = compilePathToRegexp(
-        this.path as string,
-        options
+    if (this.opts.pathAsRegExp) this.opts.pathAsRegExp = false;
+    try {
+      this._configurePathToRegexp(path);
+    } catch (error) {
+      const hasWildcard =
+        this.opts.ignoreWildcardParameter &&
+        path.endsWith(MIDDLEWARE_WILDCARD_PATH);
+      if (!hasWildcard) throw error;
+      this._configurePathToRegexp(
+        path.slice(0, -MIDDLEWARE_WILDCARD_PATH.length)
       );
-      this.regexp = regexp;
-      this.paramNames = keys;
-      this.opts.pathAsRegExp = false;
-    } else if (isTreatAsRegExp) {
-      const pathString = this.path as string;
-      const anchoredPattern = pathString.startsWith('^')
-        ? pathString
-        : `^${pathString}`;
-      this.regexp =
-        this.path instanceof RegExp
-          ? this.path
-          : new RegExp(anchoredPattern, this.opts.sensitive ? '' : 'i');
-    } else {
-      const options = normalizeLayerOptionsToPathToRegexp(this.opts);
-      const { regexp, keys } = compilePathToRegexp(
-        this.path as string,
-        options
-      );
-      this.regexp = regexp;
-      this.paramNames = keys;
+      this._internalWildcard = undefined;
     }
   }
 }

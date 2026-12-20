@@ -18,7 +18,6 @@ type TestState = {
 
 type TestContext = RouterContext<TestState> & {
   user?: { name: string };
-  captures?: string[];
 };
 
 describe('Layer', () => {
@@ -416,6 +415,38 @@ describe('Layer', () => {
       route.setPrefix('/v1');
 
       assert.strictEqual(route.regexp instanceof RegExp, true);
+    });
+
+    it('should match pathless middleware under a prefix of any syntax', () => {
+      const cases: Array<[string, string[], string[]]> = [
+        ['/api', ['/api', '/api/', '/api/x/y'], ['/apix', '/']],
+        ['/api/:version', ['/api/v1', '/api/v1/x'], ['/api', '/apix/v1']],
+        ['/api{/v1}', ['/api', '/api/x', '/api/v1/x'], ['/apix', '/v1']],
+        ['/api/*tenant', ['/api/acme', '/api/a/b/x'], ['/api', '/apix']],
+        ['/$api', ['/$api', '/$api/x'], ['/api', '/$apix']]
+      ];
+
+      for (const [prefix, inside, outside] of cases) {
+        const layer = new Layer(String.raw`(?:\/|$)`, [], [() => {}], {
+          end: false,
+          pathAsRegExp: true
+        });
+
+        layer.setPrefix(prefix);
+
+        const isConverted = prefix !== '/api';
+        assert.strictEqual(
+          layer.path,
+          isConverted ? `${prefix}{/*rest}` : String.raw`/api(?:\/|$)`
+        );
+        assert.strictEqual(layer.opts.pathAsRegExp, !isConverted);
+        for (const path of inside) {
+          assert.strictEqual(layer.match(path), true, `${prefix} ${path}`);
+        }
+        for (const path of outside) {
+          assert.strictEqual(layer.match(path), false, `${prefix} ${path}`);
+        }
+      }
     });
   });
 

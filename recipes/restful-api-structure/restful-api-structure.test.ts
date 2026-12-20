@@ -47,7 +47,9 @@ describe('RESTful API Structure', () => {
       delete: async (_id: string) => true
     };
 
-    const usersRouter = new Router({ prefix: '/users' });
+    const usersRouter = new Router<Koa.DefaultState, ContextWithBody>({
+      prefix: '/users'
+    });
     usersRouter.get('/', async (ctx: RouterContext) => {
       ctx.body = await User.findAll();
     });
@@ -65,7 +67,9 @@ describe('RESTful API Structure', () => {
       ctx.status = 204;
     });
 
-    const apiRouter = new Router({ prefix: '/api/v1' });
+    const apiRouter = new Router<Koa.DefaultState, ContextWithBody>({
+      prefix: '/api/v1'
+    });
     apiRouter.use(usersRouter.routes(), usersRouter.allowedMethods());
 
     app.use(apiRouter.routes());

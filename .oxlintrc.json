@@ -24,7 +24,6 @@
     "coverage/**",
     "dist/**",
     "tests/bench/**",
-    "examples/**",
     "recipes/*.ts"
   ],
   "overrides": [
