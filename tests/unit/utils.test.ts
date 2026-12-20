@@ -59,20 +59,26 @@ describe('Path matching and URL generation', () => {
       assert.strictEqual(result2.regexp.test('/Users'), true);
     });
 
-    it('should handle strict/trailing option conversion', () => {
-      const result1 = compilePathToRegexp('/users/', { strict: true });
-      assert.strictEqual(result1.regexp.test('/users/'), true);
+    it('rejects an extra slash in strict mode', () => {
+      const strict = compilePathToRegexp('/users', { strict: true });
+      const loose = compilePathToRegexp('/users', { strict: false });
 
-      const result2 = compilePathToRegexp('/users/', { strict: false });
-      assert.strictEqual(result2.regexp.test('/users/'), true);
+      assert.equal(strict.regexp.test('/users/'), false);
+      assert.equal(loose.regexp.test('/users/'), true);
     });
 
-    it('should handle trailing option directly', () => {
-      const result1 = compilePathToRegexp('/users/', { trailing: false });
-      assert.strictEqual(result1.regexp.test('/users/'), true);
+    it('lets trailing override strict in either direction', () => {
+      const allow = compilePathToRegexp('/users', {
+        strict: true,
+        trailing: true
+      });
+      const reject = compilePathToRegexp('/users', {
+        strict: false,
+        trailing: false
+      });
 
-      const result2 = compilePathToRegexp('/users/', { trailing: true });
-      assert.strictEqual(result2.regexp.test('/users/'), true);
+      assert.equal(allow.regexp.test('/users/'), true);
+      assert.equal(reject.regexp.test('/users/'), false);
     });
 
     it('should handle end option', () => {
@@ -99,11 +105,11 @@ describe('Path matching and URL generation', () => {
       assert.strictEqual(result.keys[0].name, 'id');
     });
 
-    it('should handle wildcard paths', () => {
-      const result = compilePathToRegexp('/files/{/*path}');
+    it('matches a directory and captures its nested path', () => {
+      const { regexp } = compilePathToRegexp('/files{/*path}');
 
-      assert.strictEqual(result.regexp instanceof RegExp, true);
-      assert.strictEqual(result.regexp.test('/files/'), true);
+      assert.equal(regexp.test('/files/'), true);
+      assert.equal(regexp.exec('/files/css/main.css')?.[1], 'css/main.css');
     });
 
     it('should handle root path', () => {
@@ -210,10 +216,9 @@ describe('Path matching and URL generation', () => {
       assert.strictEqual(postIdToken !== undefined, true);
     });
 
-    it('should parse wildcard paths', () => {
-      const result = parsePath('/files/{/*path}');
-      const tokens = result.tokens;
-      assert.strictEqual(tokens.length > 0, true);
+    it('parses a named wildcard', () => {
+      const { tokens } = parsePath('/files/*path');
+      assert.deepEqual(tokens[1], { type: 'wildcard', name: 'path' });
     });
 
     it('should parse root path', () => {

@@ -26,17 +26,19 @@ type HttpError = Error & {
   type?: string;
 };
 
-describe('Router', () => {
-  it('creates new router with koa app', () => {
+describe('new Router()', () => {
+  it('creates a Router instance', () => {
     const router = new Router();
-    assert.strictEqual(router instanceof Router, true);
+    assert.ok(router instanceof Router);
   });
 
-  it('should', () => {
+  it('starts with no registered parameter handlers', () => {
     const router = new Router();
-    console.info(router.params);
+    assert.deepStrictEqual(router.params, {});
   });
+});
 
+describe('router.routes() middleware', () => {
   it('shares context between routers (gh-205)', async () => {
     const app = new Koa();
     const router1 = new Router();
@@ -92,7 +94,7 @@ describe('Router', () => {
     assert.strictEqual(res.body.n, 1);
   });
 
-  it('router can be accecced with ctx', async () => {
+  it('exposes the router as ctx.router for URL generation', async () => {
     const app = new Koa();
     const router = new Router();
     router.get('home', '/', (ctx) => {
@@ -144,41 +146,28 @@ describe('Router', () => {
     assert.strictEqual(res.body.message, 'Hello World!');
   });
 
-  it('does not break when nested-routes use regexp paths', async () => {
-    const app = new Koa();
-    const parentRouter = new Router();
-    const nestedRouter = new Router();
+  it('preserves RegExp and string routes on a mounted router', async () => {
+    const child = new Router();
+    child.get(/^\/\w$/i, (ctx) => {
+      ctx.body = 'regexp';
+    });
+    child.get('/items', (ctx) => {
+      ctx.body = 'string';
+    });
 
-    nestedRouter
-      .get(/^\/\w$/i, (_ctx, next) => {
-        return next();
-      })
-      .get('/first-nested-route', (_ctx, next) => {
-        return next();
-      })
-      .get('/second-nested-route', (_ctx, next) => {
-        return next();
-      });
-
-    parentRouter.use(
-      '/parent-route',
-      (_ctx, next) => {
-        return next();
-      },
-      nestedRouter.routes()
+    const parent = new Router().use(
+      '/api',
+      (_ctx, next) => next(),
+      child.routes()
     );
-
-    app.use(parentRouter.routes());
-    assert.strictEqual(Boolean(app), true);
+    const client = request(new Koa().use(parent.routes()).callback());
+    await client.get('/x').expect(200, 'regexp');
+    await client.get('/api/items').expect(200, 'string');
   });
 
-  it('exposes middleware factory', async () => {
+  it('returns a Koa middleware function', () => {
     const router = new Router();
-    assert.strictEqual('routes' in router, true);
-    assert.strictEqual(typeof router.routes, 'function');
-    const middleware = router.routes();
-    assert.strictEqual(Boolean(middleware), true);
-    assert.strictEqual(typeof middleware, 'function');
+    assert.strictEqual(typeof router.routes(), 'function');
   });
 
   it('supports promises for async/await', async () => {
@@ -227,8 +216,10 @@ describe('Router', () => {
     assert.strictEqual(res.body.foo, 'bar');
     assert.strictEqual('bar' in res.body, false);
   });
+});
 
-  it('matches first to last', async () => {
+describe('router.routes() match order', () => {
+  it('starts with the first matching route', async () => {
     const app = new Koa();
     const router = new Router();
 
@@ -252,7 +243,7 @@ describe('Router', () => {
     assert.strictEqual(res.body.order, 1);
   });
 
-  it('runs multiple controllers when there are multiple matches', async () => {
+  it('continues to the next matching route when a handler calls next()', async () => {
     const app = new Koa();
     const router = new Router();
 
@@ -276,58 +267,44 @@ describe('Router', () => {
     assert.strictEqual('all' in res.body, true);
   });
 
-  it("runs only the last match when the 'exclusive' option is enabled", async () => {
+  it('runs only the last matching route with exclusive enabled', async () => {
     const app = new Koa();
     const router = new Router({ exclusive: true });
-    const routeCalls: string[] = [];
+    let calls = 0;
 
-    router.use('/users', (ctx, next) => {
-      assert.deepStrictEqual(
-        [
-          ctx.routerPath,
-          ctx._matchedRoute,
-          ctx.routerName,
-          ctx._matchedRouteName
-        ],
-        ['/users/all', '/users/all', 'users_all', 'users_all']
-      );
+    router.use('/users', async (ctx, next) => {
+      assert.strictEqual(ctx.routerPath, '/users/all');
+      assert.strictEqual(ctx._matchedRoute, '/users/all');
+      assert.strictEqual(ctx.routerName, 'users_all');
+      assert.strictEqual(ctx._matchedRouteName, 'users_all');
       if (ctx.get('authorization') === 'scoped') ctx.throw(401);
-      return next();
+      await next();
     });
-    router
-      .use((ctx, next) => {
-        const isAuthorized = Boolean(ctx.get('authorization'));
-        if (!isAuthorized) ctx.throw(401);
-        return next();
-      })
-      .get('users_single', new RegExp('/users/:id(.*)'), (ctx, next) => {
-        ctx.body = { single: true };
-        next();
-      })
-      .get('users_all', '/users/all', (ctx, next) => {
-        routeCalls.push(ctx.get('authorization'));
-        ctx.body = { ...(ctx.body as object), all: true };
-        next();
-      });
+    router.use(async (ctx, next) => {
+      const authorized = ctx.get('authorization');
+      if (!authorized) ctx.throw(401);
+      await next();
+    });
+    router.get('users_single', '/users/:id', () => {
+      assert.fail('Only the last matching route should run');
+    });
+    router.get('users_all', '/users/all', (ctx) => {
+      calls++;
+      ctx.body = ctx.get('authorization');
+    });
 
-    const res = await request(
-      http.createServer(app.use(router.routes()).callback())
-    )
+    app.use(router.routes());
+    const client = request(app.callback());
+    await client
       .get('/users/all')
       .set('authorization', 'allowed')
-      .expect(200);
-
-    assert.strictEqual('single' in res.body, false);
-    assert.strictEqual('all' in res.body, true);
-    await request(app.callback()).get('/users/all').expect(401);
-    await request(app.callback())
-      .get('/users/all')
-      .set('authorization', 'scoped')
-      .expect(401);
-    assert.deepStrictEqual(routeCalls, ['allowed']);
+      .expect(200, 'allowed');
+    await client.get('/users/all').expect(401);
+    await client.get('/users/all').set('authorization', 'scoped').expect(401);
+    assert.strictEqual(calls, 1);
   });
 
-  describe("exclusive: 'specificity' mode (OpenAPI-compliant route selection)", () => {
+  describe("exclusive: 'specificity'", () => {
     it('picks the route with fewest path parameters regardless of registration order', async () => {
       const app = new Koa();
       // Deliberately register the parameterised route FIRST (as OpenAPI generators do)
@@ -501,251 +478,210 @@ describe('Router', () => {
       .get('/user/account.jsx')
       .expect(404);
   });
-
-  it('nests routers with prefixes at root', async () => {
-    const app = new Koa();
-    const forums = new Router({
-      prefix: '/forums'
-    });
-    const posts = new Router({
-      prefix: '/:fid/posts'
-    });
-
-    posts
-      .get('/', (ctx, next) => {
-        ctx.status = 204;
-        return next();
-      })
-      .get('/:pid', (ctx, next) => {
-        ctx.body = ctx.params;
-        return next();
-      });
-
-    forums.use(posts.routes());
-
-    const server = http.createServer(app.use(forums.routes()).callback());
-
-    await request(server).get('/forums/1/posts').expect(204);
-    await request(server).get('/forums/1').expect(404);
-    const res = await request(server).get('/forums/1/posts/2').expect(200);
-
-    assert.strictEqual(res.body.fid, '1');
-    assert.strictEqual(res.body.pid, '2');
-  });
 });
 
-it('nests routers with prefixes at path', async () => {
-  const app = new Koa();
-  const forums = new Router({
-    prefix: '/api'
-  });
-  const posts = new Router({
-    prefix: '/posts'
-  });
-
-  posts
-    .get('/', (ctx, next) => {
+describe('router.use() with nested routers', () => {
+  function createPostsRouter(prefix: string) {
+    const posts = new Router({ prefix });
+    posts.get('/', (ctx, next) => {
       ctx.status = 204;
       return next();
-    })
-    .get('/:pid', (ctx, next) => {
+    });
+    posts.get('/:pid', (ctx, next) => {
       ctx.body = ctx.params;
       return next();
     });
+    return posts;
+  }
 
-  forums.use('/forums/:fid', posts.routes());
+  it('mounts a prefixed child router at the parent root', async () => {
+    const forums = new Router({ prefix: '/forums' });
+    const posts = createPostsRouter('/:fid/posts');
+    forums.use(posts.routes());
 
-  const server = http.createServer(app.use(forums.routes()).callback());
+    const client = request(new Koa().use(forums.routes()).callback());
+    await client.get('/forums/1/posts').expect(204);
+    await client.get('/forums/1').expect(404);
+    await client.get('/forums/1/posts/2').expect(200, { fid: '1', pid: '2' });
+  });
 
-  await request(server).get('/api/forums/1/posts').expect(204);
+  it('mounts a prefixed child router at a parameterized path', async () => {
+    const forums = new Router({ prefix: '/api' });
+    const posts = createPostsRouter('/posts');
+    forums.use('/forums/:fid', posts.routes());
 
-  await request(server).get('/api/forums/1').expect(404);
+    const client = request(new Koa().use(forums.routes()).callback());
+    await client.get('/api/forums/1/posts').expect(204);
+    await client.get('/api/forums/1').expect(404);
+    await client
+      .get('/api/forums/1/posts/2')
+      .expect(200, { fid: '1', pid: '2' });
+  });
 
-  const res = await request(server).get('/api/forums/1/posts/2').expect(200);
-
-  assert.strictEqual(res.body.fid, '1');
-  assert.strictEqual(res.body.pid, '2');
-});
-
-it('runs subrouter middleware after parent', async () => {
-  const app = new Koa();
-  const subrouter = new Router()
-    .use((ctx, next) => {
-      ctx.msg = 'subrouter';
+  it('runs child middleware after parent middleware', async () => {
+    const parent = new Router();
+    const child = new Router();
+    parent.use((ctx, next) => {
+      ctx.state.message = 'parent';
       return next();
-    })
-    .get('/', (ctx) => {
+    });
+    child.use((ctx, next) => {
+      assert.strictEqual(ctx.state.message, 'parent');
+      ctx.state.message = 'child';
+      return next();
+    });
+    child.get('/', (ctx) => {
+      ctx.body = ctx.state.message;
+    });
+    parent.use(child.routes());
+
+    const app = new Koa().use(parent.routes());
+    await request(app.callback()).get('/').expect(200, 'child');
+  });
+
+  it('runs parent middleware for child routes', async () => {
+    const app = new Koa();
+    const subrouter = new Router().get('/sub', (ctx) => {
       ctx.body = { msg: ctx.msg };
     });
-  const router = new Router()
-    .use((ctx, next) => {
-      ctx.msg = 'router';
-      return next();
-    })
-    .use(subrouter.routes());
-  const res = await request(
-    http.createServer(app.use(router.routes()).callback())
-  )
-    .get('/')
-    .expect(200);
+    const router = new Router()
+      .use((ctx, next) => {
+        ctx.msg = 'router';
+        return next();
+      })
+      .use('/parent', subrouter.routes());
+    const res = await request(
+      http.createServer(app.use(router.routes()).callback())
+    )
+      .get('/parent/sub')
+      .expect(200);
 
-  assert.strictEqual(res.body.msg, 'subrouter');
+    assert.strictEqual(res.body.msg, 'router');
+  });
 });
 
-it('runs parent middleware for subrouter routes', async () => {
-  const app = new Koa();
-  const subrouter = new Router().get('/sub', (ctx) => {
-    ctx.body = { msg: ctx.msg };
+describe('router.routes() path parameters', () => {
+  it('extracts only the parameters declared for the request method', async () => {
+    const router = new Router();
+    const echo: RouterMiddleware = (ctx) => {
+      ctx.body = ctx.params;
+    };
+    router.get('/:category/:title', echo);
+    router.post('/:category', echo);
+    router.put('/:category/not-a-title', echo);
+
+    const client = request(new Koa().use(router.routes()).callback());
+    const category = 'programming';
+    await client
+      .get('/programming/how-to-node')
+      .expect(200, { category, title: 'how-to-node' });
+    await client.post('/programming').expect(200, { category });
+    await client.put('/programming/not-a-title').expect(200, { category });
   });
-  const router = new Router()
-    .use((ctx, next) => {
-      ctx.msg = 'router';
-      return next();
-    })
-    .use('/parent', subrouter.routes());
-  const res = await request(
-    http.createServer(app.use(router.routes()).callback())
-  )
-    .get('/parent/sub')
-    .expect(200);
 
-  assert.strictEqual(res.body.msg, 'router');
-});
-
-it('matches corresponding requests', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  router.get('/:category/:title', (ctx) => {
-    assert.strictEqual('params' in ctx, true);
-    assert.strictEqual(ctx.params.category, 'programming');
-    assert.strictEqual(ctx.params.title, 'how-to-node');
-    ctx.status = 204;
-  });
-  router.post('/:category', (ctx) => {
-    assert.strictEqual('params' in ctx, true);
-    assert.strictEqual(ctx.params.category, 'programming');
-    ctx.status = 204;
-  });
-  router.put('/:category/not-a-title', (ctx) => {
-    assert.strictEqual('params' in ctx, true);
-    assert.strictEqual(ctx.params.category, 'programming');
-    assert.strictEqual('title' in ctx.params, false);
-
-    ctx.status = 204;
-  });
-  const server = http.createServer(app.callback());
-  await request(server).get('/programming/how-to-node').expect(204);
-
-  await request(server).post('/programming').expect(204);
-
-  await request(server).put('/programming/not-a-title').expect(204);
-});
-
-it('matches corresponding requests with optional route parameter', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  router.get('/resources', (ctx) => {
-    assert.strictEqual('params' in ctx, true);
-    assert.deepStrictEqual(ctx.params, {});
-    ctx.status = 204;
-  });
-  const id = '10';
-  const ext = '.json';
-  router.get('/resources/:id{.:ext}', (ctx) => {
-    assert.strictEqual('params' in ctx, true);
-    assert.strictEqual(ctx.params.id, id);
-    if (ctx.params.ext) assert.strictEqual(ctx.params.ext, ext.slice(1));
-    ctx.status = 204;
-  });
-  const server = http.createServer(app.callback());
-  await request(server).get('/resources').expect(204);
-
-  await request(server)
-    .get('/resources/' + id)
-    .expect(204);
-
-  await request(server)
-    .get('/resources/' + id + ext)
-    .expect(204);
-});
-
-it('executes route middleware using `app.context`', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  router.use((ctx, next) => {
-    ctx.bar = 'baz';
-    return next();
-  });
-  router.get(
-    '/:category/:title',
-    (ctx, next) => {
-      ctx.foo = 'bar';
-      return next();
-    },
-    (ctx) => {
-      assert.strictEqual(ctx.bar, 'baz');
-      assert.strictEqual(ctx.foo, 'bar');
-      assert.strictEqual('app' in ctx, true);
-      assert.strictEqual('req' in ctx, true);
-      assert.strictEqual('res' in ctx, true);
-      ctx.status = 204;
-    }
-  );
-  await request(http.createServer(app.callback()))
-    .get('/match/this')
-    .expect(204);
-});
-
-it('does not match after ctx.throw()', async () => {
-  const app = new Koa();
-  let counter = 0;
-  const router = new Router();
-  app.use(router.routes());
-  router.get('/', (ctx) => {
-    counter++;
-    ctx.throw(403);
-  });
-  router.get('/', () => {
-    counter++;
-  });
-  const server = http.createServer(app.callback());
-  await request(server).get('/').expect(403);
-
-  assert.strictEqual(counter, 1);
-});
-
-it('supports promises for route middleware', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  const readVersion = () => {
-    return new Promise((resolve, reject) => {
-      const packagePath = path.join(__dirname, '../..', 'package.json');
-      fs.readFile(packagePath, 'utf8', (err, data) => {
-        if (err) return reject(err);
-        resolve(JSON.parse(data).version);
-      });
+  it('omits an optional file extension when the request has none', async () => {
+    const router = new Router();
+    router.get(['/resources', '/resources/:id{.:ext}'], (ctx) => {
+      ctx.body = ctx.params;
     });
-  };
 
-  router.get(
-    '/',
-    (_, next) => {
-      return next();
-    },
-    (ctx) => {
-      return readVersion().then(() => {
-        ctx.status = 204;
-      });
-    }
-  );
-  await request(http.createServer(app.callback())).get('/').expect(204);
+    const client = request(new Koa().use(router.routes()).callback());
+    await client.get('/resources').expect(200, {});
+    await client.get('/resources/10').expect(200, { id: '10' });
+    await client
+      .get('/resources/10.json')
+      .expect(200, { id: '10', ext: 'json' });
+  });
+
+  it('captures a wildcard as a slash-separated string in ctx.params', async () => {
+    const router = new Router();
+    router.get('/files/*path', (ctx) => {
+      ctx.body = ctx.params;
+    });
+
+    const client = request(new Koa().use(router.routes()).callback());
+    await client.get('/files/a/b/c.txt').expect(200, { path: 'a/b/c.txt' });
+    await client.get('/files').expect(404);
+  });
+
+  it('exposes RegExp groups in ctx.captures', async () => {
+    const router = new Router();
+    router.get(/^\/users\/(\d+)$/, (ctx) => {
+      const [id] = ctx.captures ?? [];
+      ctx.body = { id };
+    });
+
+    const client = request(new Koa().use(router.routes()).callback());
+    await client.get('/users/42').expect(200, { id: '42' });
+    await client.get('/users/alice').expect(404);
+  });
 });
 
-describe('Router#allowedMethods()', () => {
+describe('router.routes() handler composition', () => {
+  it('shares app.context across route middleware', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    router.use((ctx, next) => {
+      ctx.bar = 'baz';
+      return next();
+    });
+    router.get(
+      '/:category/:title',
+      (ctx, next) => {
+        ctx.foo = 'bar';
+        return next();
+      },
+      (ctx) => {
+        assert.strictEqual(ctx.bar, 'baz');
+        assert.strictEqual(ctx.foo, 'bar');
+        assert.strictEqual('app' in ctx, true);
+        assert.strictEqual('req' in ctx, true);
+        assert.strictEqual('res' in ctx, true);
+        ctx.status = 204;
+      }
+    );
+    await request(http.createServer(app.callback()))
+      .get('/match/this')
+      .expect(204);
+  });
+
+  it('stops dispatch after ctx.throw()', async () => {
+    const app = new Koa();
+    let counter = 0;
+    const router = new Router();
+    app.use(router.routes());
+    router.get('/', (ctx) => {
+      counter++;
+      ctx.throw(403);
+    });
+    router.get('/', () => {
+      counter++;
+    });
+    const server = http.createServer(app.callback());
+    await request(server).get('/').expect(403);
+
+    assert.strictEqual(counter, 1);
+  });
+
+  it('waits for a promise returned by the next route handler', async () => {
+    const router = new Router();
+    const packagePath = path.join(__dirname, '../..', 'package.json');
+    router.get(
+      '/',
+      (_ctx, next) => next(),
+      (ctx) =>
+        fs.promises.readFile(packagePath, 'utf8').then(() => {
+          ctx.status = 204;
+        })
+    );
+
+    const app = new Koa().use(router.routes());
+    await request(app.callback()).get('/').expect(204);
+  });
+});
+
+describe('router.allowedMethods()', () => {
   it('responds to OPTIONS requests', async () => {
     const app = new Koa();
     const router = new Router();
@@ -760,7 +696,7 @@ describe('Router#allowedMethods()', () => {
     assert.strictEqual(res.header.allow, 'HEAD, GET, PUT');
   });
 
-  it('should handle requests to non-existent routes without crashing', async () => {
+  it('keeps 404 for an unknown path', async () => {
     const app = new Koa();
     const router = new Router();
 
@@ -776,7 +712,7 @@ describe('Router#allowedMethods()', () => {
       .expect(404);
   });
 
-  it('should set Allow header with correct methods for 405 responses', async () => {
+  it('lists the methods for the requested path on a 405 response', async () => {
     const app = new Koa();
     const router = new Router();
 
@@ -800,7 +736,7 @@ describe('Router#allowedMethods()', () => {
     assert.ok(res.headers.allow.includes('POST'));
   });
 
-  it('should return uppercase method names in Allow header', async () => {
+  it('uses uppercase names in the Allow header', async () => {
     const app = new Koa();
     const router = new Router();
 
@@ -822,337 +758,312 @@ describe('Router#allowedMethods()', () => {
     assert.ok(res.headers.allow.includes('POST'));
     assert.ok(res.headers.allow.includes('HEAD'));
   });
-});
 
-it('responds with 405 Method Not Allowed', async () => {
-  const app = new Koa();
-  const router = new Router();
-  router.get('/users', () => {});
-  router.put('/users', () => {});
-  router.post('/events', () => {});
-  app.use(router.routes());
-  app.use(router.allowedMethods());
-  const res = await request(http.createServer(app.callback()))
-    .post('/users')
-    .expect(405);
-  assert.strictEqual(res.header.allow, 'HEAD, GET, PUT');
-});
+  it('responds with 405 Method Not Allowed', async () => {
+    const app = new Koa();
+    const router = new Router();
+    router.get('/users', () => {});
+    router.put('/users', () => {});
+    router.post('/events', () => {});
+    app.use(router.routes());
+    app.use(router.allowedMethods());
+    const res = await request(http.createServer(app.callback()))
+      .post('/users')
+      .expect(405);
+    assert.strictEqual(res.header.allow, 'HEAD, GET, PUT');
+  });
 
-it('responds with 405 Method Not Allowed using the "throw" option', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  app.use((ctx, next) => {
-    return next().catch((err: HttpError) => {
-      assert.strictEqual(err.name, 'MethodNotAllowedError');
-      assert.strictEqual(err.statusCode, 405);
+  it('responds with 405 Method Not Allowed using the "throw" option', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    app.use((ctx, next) => {
+      return next().catch((err: HttpError) => {
+        assert.strictEqual(err.name, 'MethodNotAllowedError');
+        assert.strictEqual(err.statusCode, 405);
 
-      ctx.body = err.name;
-      ctx.status = err.statusCode;
+        ctx.body = err.name;
+        ctx.status = err.statusCode;
+      });
+    });
+    app.use(router.allowedMethods({ throw: true }));
+    router.get('/users', () => {});
+    router.put('/users', () => {});
+    router.post('/events', () => {});
+    const res = await request(http.createServer(app.callback()))
+      .post('/users')
+      .expect(405);
+    assert.strictEqual('allow' in res.header, false);
+  });
+
+  it('throws the custom methodNotAllowed error for 405', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    app.use((ctx, next) => {
+      return next().catch((err: HttpError) => {
+        assert.strictEqual(err.message, 'Custom Not Allowed Error');
+        assert.strictEqual(err.statusCode, 405);
+
+        ctx.body = err.body;
+        ctx.status = err.statusCode;
+      });
+    });
+    app.use(
+      router.allowedMethods({
+        throw: true,
+        methodNotAllowed() {
+          const notAllowedErr: HttpError = new Error(
+            'Custom Not Allowed Error'
+          );
+          notAllowedErr.type = 'custom';
+          notAllowedErr.statusCode = 405;
+          notAllowedErr.body = {
+            error: 'Custom Not Allowed Error',
+            statusCode: 405,
+            otherStuff: true
+          };
+          return notAllowedErr;
+        }
+      })
+    );
+    router.get('/users', () => {});
+    router.put('/users', () => {});
+    router.post('/events', () => {});
+    const res = await request(http.createServer(app.callback()))
+      .post('/users')
+      .expect(405);
+    assert.strictEqual('allow' in res.header, false);
+    assert.deepStrictEqual(res.body, {
+      error: 'Custom Not Allowed Error',
+      statusCode: 405,
+      otherStuff: true
     });
   });
-  app.use(router.allowedMethods({ throw: true }));
-  router.get('/users', () => {});
-  router.put('/users', () => {});
-  router.post('/events', () => {});
-  const res = await request(http.createServer(app.callback()))
-    .post('/users')
-    .expect(405);
-  assert.strictEqual('allow' in res.header, false);
-});
 
-it('responds with user-provided throwable using the "throw" and "methodNotAllowed" options', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  app.use((ctx, next) => {
-    return next().catch((err: HttpError) => {
-      assert.strictEqual(err.message, 'Custom Not Allowed Error');
-      assert.strictEqual(err.statusCode, 405);
+  it('responds with 501 Not Implemented', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    app.use(router.allowedMethods());
+    router.get('/users', () => {});
+    router.put('/users', () => {});
+    await request(http.createServer(app.callback()))
+      .search('/users')
+      .expect(501);
+  });
 
-      ctx.body = err.body;
-      ctx.status = err.statusCode;
+  it('responds with 501 Not Implemented using the "throw" option', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    app.use((ctx, next) => {
+      return next().catch((err: HttpError) => {
+        assert.strictEqual(err.name, 'NotImplementedError');
+        assert.strictEqual(err.statusCode, 501);
+
+        ctx.body = err.name;
+        ctx.status = err.statusCode;
+      });
+    });
+    app.use(router.allowedMethods({ throw: true }));
+    router.get('/users', () => {});
+    router.put('/users', () => {});
+    const res = await request(http.createServer(app.callback()))
+      .search('/users')
+      .expect(501);
+    assert.strictEqual('allow' in res.header, false);
+  });
+
+  it('throws the custom notImplemented error for 501', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    app.use((ctx, next) => {
+      return next().catch((err: HttpError) => {
+        assert.strictEqual(err.message, 'Custom Not Implemented Error');
+        assert.strictEqual(err.type, 'custom');
+        assert.strictEqual(err.statusCode, 501);
+
+        ctx.body = err.body;
+        ctx.status = err.statusCode;
+      });
+    });
+    app.use(
+      router.allowedMethods({
+        throw: true,
+        notImplemented() {
+          const notImplementedErr: HttpError = new Error(
+            'Custom Not Implemented Error'
+          );
+          notImplementedErr.type = 'custom';
+          notImplementedErr.statusCode = 501;
+          notImplementedErr.body = {
+            error: 'Custom Not Implemented Error',
+            statusCode: 501,
+            otherStuff: true
+          };
+          return notImplementedErr;
+        }
+      })
+    );
+    router.get('/users', () => {});
+    router.put('/users', () => {});
+    const res = await request(http.createServer(app.callback()))
+      .search('/users')
+      .expect(501);
+    assert.strictEqual('allow' in res.header, false);
+    assert.deepStrictEqual(res.body, {
+      error: 'Custom Not Implemented Error',
+      statusCode: 501,
+      otherStuff: true
     });
   });
-  app.use(
-    router.allowedMethods({
-      throw: true,
-      methodNotAllowed() {
-        const notAllowedErr: HttpError = new Error('Custom Not Allowed Error');
-        notAllowedErr.type = 'custom';
-        notAllowedErr.statusCode = 405;
-        notAllowedErr.body = {
-          error: 'Custom Not Allowed Error',
-          statusCode: 405,
-          otherStuff: true
-        };
-        return notAllowedErr;
-      }
-    })
-  );
-  router.get('/users', () => {});
-  router.put('/users', () => {});
-  router.post('/events', () => {});
-  const res = await request(http.createServer(app.callback()))
-    .post('/users')
-    .expect(405);
-  assert.strictEqual('allow' in res.header, false);
-  assert.deepStrictEqual(res.body, {
-    error: 'Custom Not Allowed Error',
-    statusCode: 405,
-    otherStuff: true
+
+  it('does not send 405 if route matched but status is 404', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    app.use(router.allowedMethods());
+    router.get('/users', (ctx) => {
+      ctx.status = 404;
+    });
+    await request(http.createServer(app.callback())).get('/users').expect(404);
+  });
+
+  it('sets the allowed methods to a single Allow header #273', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    app.use(router.allowedMethods());
+
+    router.get('/', () => {});
+
+    const res = await request(http.createServer(app.callback()))
+      .options('/')
+      .expect(200);
+
+    assert.strictEqual(res.header.allow, 'HEAD, GET');
+    const allowHeaders = (
+      res as unknown as { res: { rawHeaders: string[] } }
+    ).res.rawHeaders.filter((item: string) => item === 'Allow');
+    assert.strictEqual(allowHeaders.length, 1);
+  });
+
+  it('keeps 404 when an empty route path does not match', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    app.use(router.allowedMethods());
+
+    router.get('');
+
+    await request(http.createServer(app.callback())).get('/users').expect(404);
   });
 });
 
-it('responds with 501 Not Implemented', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  app.use(router.allowedMethods());
-  router.get('/users', () => {});
-  router.put('/users', () => {});
-  await request(http.createServer(app.callback())).search('/users').expect(501);
-});
+describe('router.prefix() with an empty route path', () => {
+  [
+    ['set at construction', '/v1'],
+    ['set after registration', undefined]
+  ].forEach(([description, prefix]) => {
+    it(`keeps empty-path routes and their guards under a prefix ${description}`, async () => {
+      const router = new Router({ prefix });
+      router.use((ctx, next) => {
+        if (!ctx.get('authorization')) ctx.throw(401);
+        return next();
+      });
+      router.get('', (ctx) => {
+        ctx.body = 'allowed';
+      });
+      if (!prefix) router.prefix('/v1');
 
-it('responds with 501 Not Implemented using the "throw" option', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  app.use((ctx, next) => {
-    return next().catch((err: HttpError) => {
-      assert.strictEqual(err.name, 'NotImplementedError');
-      assert.strictEqual(err.statusCode, 501);
-
-      ctx.body = err.name;
-      ctx.status = err.statusCode;
+      const client = request(new Koa().use(router.routes()).callback());
+      await client.get('/').set('Connection', 'close').expect(404);
+      await client.get('/v1').set('Connection', 'close').expect(401);
+      await client
+        .get('/v1')
+        .set('Connection', 'close')
+        .set('authorization', 'allowed')
+        .expect(200, 'allowed');
     });
   });
-  app.use(router.allowedMethods({ throw: true }));
-  router.get('/users', () => {});
-  router.put('/users', () => {});
-  const res = await request(http.createServer(app.callback()))
-    .search('/users')
-    .expect(501);
-  assert.strictEqual('allow' in res.header, false);
 });
 
-it('responds with user-provided throwable using the "throw" and "notImplemented" options', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  app.use((ctx, next) => {
-    return next().catch((err: HttpError) => {
-      assert.strictEqual(err.message, 'Custom Not Implemented Error');
-      assert.strictEqual(err.type, 'custom');
-      assert.strictEqual(err.statusCode, 501);
-
-      ctx.body = err.body;
-      ctx.status = err.statusCode;
-    });
-  });
-  app.use(
-    router.allowedMethods({
-      throw: true,
-      notImplemented() {
-        const notImplementedErr: HttpError = new Error(
-          'Custom Not Implemented Error'
-        );
-        notImplementedErr.type = 'custom';
-        notImplementedErr.statusCode = 501;
-        notImplementedErr.body = {
-          error: 'Custom Not Implemented Error',
-          statusCode: 501,
-          otherStuff: true
-        };
-        return notImplementedErr;
-      }
-    })
-  );
-  router.get('/users', () => {});
-  router.put('/users', () => {});
-  const res = await request(http.createServer(app.callback()))
-    .search('/users')
-    .expect(501);
-  assert.strictEqual('allow' in res.header, false);
-  assert.deepStrictEqual(res.body, {
-    error: 'Custom Not Implemented Error',
-    statusCode: 501,
-    otherStuff: true
-  });
-});
-
-it('does not send 405 if route matched but status is 404', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  app.use(router.allowedMethods());
-  router.get('/users', (ctx) => {
-    ctx.status = 404;
-  });
-  await request(http.createServer(app.callback())).get('/users').expect(404);
-});
-
-it('sets the allowed methods to a single Allow header #273', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  app.use(router.allowedMethods());
-
-  router.get('/', () => {});
-
-  const res = await request(http.createServer(app.callback()))
-    .options('/')
-    .expect(200);
-
-  assert.strictEqual(res.header.allow, 'HEAD, GET');
-  const allowHeaders = (
-    res as unknown as { res: { rawHeaders: string[] } }
-  ).res.rawHeaders.filter((item: string) => item === 'Allow');
-  assert.strictEqual(allowHeaders.length, 1);
-});
-
-it('allowedMethods check if flow (allowedArr.length)', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  app.use(router.allowedMethods());
-
-  router.get('');
-
-  await request(http.createServer(app.callback())).get('/users').expect(404);
-});
-
-[
-  ['set at construction', '/v1'],
-  ['set after registration', undefined]
-].forEach(([description, prefix]) => {
-  it(`keeps empty-path routes and their guards under a prefix ${description}`, async () => {
-    const router = new Router({ prefix });
-    router.use((ctx, next) => {
-      if (!ctx.get('authorization')) ctx.throw(401);
+describe('router.routes() request context', () => {
+  it('matches ctx.newRouterPath without changing the request URL', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use((ctx, next) => {
+      const appname = ctx.request.hostname.split('.', 1)[0];
+      ctx.newRouterPath = '/' + appname + ctx.path;
       return next();
     });
-    router.get('', (ctx) => {
-      ctx.body = 'allowed';
+    app.use(router.routes());
+    router.get('/helloworld/users', (ctx) => {
+      ctx.body = ctx.method + ' ' + ctx.url;
     });
-    if (!prefix) router.prefix('/v1');
 
-    const client = request(new Koa().use(router.routes()).callback());
-    await client.get('/').set('Connection', 'close').expect(404);
-    await client.get('/v1').set('Connection', 'close').expect(401);
-    await client
-      .get('/v1')
-      .set('Connection', 'close')
-      .set('authorization', 'allowed')
-      .expect(200, 'allowed');
-  });
-});
-
-it('supports custom routing detect path: ctx.routerPath', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use((ctx, next) => {
-    const appname = ctx.request.hostname.split('.', 1)[0];
-    ctx.newRouterPath = '/' + appname + ctx.path;
-    return next();
-  });
-  app.use(router.routes());
-  router.get('/helloworld/users', (ctx) => {
-    ctx.body = ctx.method + ' ' + ctx.url;
+    await request(http.createServer(app.callback()))
+      .get('/users')
+      .set('Host', 'helloworld.example.com')
+      .expect(200)
+      .expect('GET /users');
   });
 
-  await request(http.createServer(app.callback()))
-    .get('/users')
-    .set('Host', 'helloworld.example.com')
-    .expect(200)
-    .expect('GET /users');
-});
+  it('exposes parameters on both ctx and ctx.request', async () => {
+    const router = new Router();
+    router.get('/echo/:saying', (ctx) => {
+      const { params, request } = ctx;
+      assert.deepStrictEqual(request.params, params);
+      ctx.body = params;
+    });
 
-it('parameter added to request in ctx', async () => {
-  const app = new Koa();
-  const router = new Router();
-  router.get('/echo/:saying', (ctx) => {
-    try {
+    const app = new Koa().use(router.routes());
+    await request(app.callback())
+      .get('/echo/helloWorld')
+      .expect(200, { saying: 'helloWorld' });
+  });
+
+  it('passes the same parameters to two routers matching the same path', async () => {
+    const firstRouter = new Router();
+    const secondRouter = new Router();
+    firstRouter.get('/echo/:saying', (ctx, next) => {
       assert.strictEqual(ctx.params.saying, 'helloWorld');
       assert.strictEqual(ctx.request.params.saying, 'helloWorld');
-      ctx.body = { echo: ctx.params.saying };
-    } catch (err) {
-      ctx.status = 500;
-      ctx.body = (err as Error).message;
-    }
-  });
-  app.use(router.routes());
-  const res = await request(http.createServer(app.callback()))
-    .get('/echo/helloWorld')
-    .expect(200);
+      ctx.state.first = ctx.params.saying;
+      return next();
+    });
+    secondRouter.get('/echo/:saying', (ctx) => {
+      assert.strictEqual(ctx.request.params.saying, 'helloWorld');
+      const { first } = ctx.state;
+      const { saying: second } = ctx.params;
+      ctx.body = { first, second };
+    });
 
-  assert.deepStrictEqual(res.body, { echo: 'helloWorld' });
+    const app = new Koa().use(firstRouter.routes()).use(secondRouter.routes());
+    const expected = { first: 'helloWorld', second: 'helloWorld' };
+    await request(app.callback()).get('/echo/helloWorld').expect(200, expected);
+  });
+
+  it('exposes parameters on ctx.request in a nested router', async () => {
+    const parent = new Router();
+    const child = new Router();
+    parent.use((_ctx, next) => next());
+    child.get('/:saying', (ctx) => {
+      assert.deepStrictEqual(ctx.request.params, ctx.params);
+      ctx.body = ctx.params;
+    });
+    parent.use('/echo', child.routes());
+
+    const app = new Koa().use(parent.routes());
+    await request(app.callback())
+      .get('/echo/helloWorld')
+      .expect(200, { saying: 'helloWorld' });
+  });
 });
 
-it('two routes with the same path', async () => {
-  const app = new Koa();
-  const router1 = new Router();
-  const router2 = new Router();
-  router1.get('/echo/:saying', (ctx, next) => {
-    try {
-      assert.strictEqual(ctx.params.saying, 'helloWorld');
-      assert.strictEqual(ctx.request.params.saying, 'helloWorld');
-      next();
-    } catch (err) {
-      ctx.status = 500;
-      ctx.body = (err as Error).message;
-    }
-  });
-  router2.get('/echo/:saying', (ctx) => {
-    try {
-      assert.strictEqual(ctx.params.saying, 'helloWorld');
-      assert.strictEqual(ctx.request.params.saying, 'helloWorld');
-      ctx.body = { echo: ctx.params.saying };
-    } catch (err) {
-      ctx.status = 500;
-      ctx.body = (err as Error).message;
-    }
-  });
-  app.use(router1.routes());
-  app.use(router2.routes());
-  const res = await request(http.createServer(app.callback()))
-    .get('/echo/helloWorld')
-    .expect(200);
-
-  assert.deepStrictEqual(res.body, { echo: 'helloWorld' });
-});
-
-it('parameter added to request in ctx with sub router', async () => {
-  const app = new Koa();
-  const router = new Router();
-  const subrouter = new Router();
-
-  router.use((ctx, next) => {
-    ctx.foo = 'boo';
-    return next();
-  });
-
-  subrouter.get('/:saying', (ctx) => {
-    try {
-      assert.strictEqual(ctx.params.saying, 'helloWorld');
-      assert.strictEqual(ctx.request.params.saying, 'helloWorld');
-      ctx.body = { echo: ctx.params.saying };
-    } catch (err) {
-      ctx.status = 500;
-      ctx.body = (err as Error).message;
-    }
-  });
-
-  router.use('/echo', subrouter.routes());
-  app.use(router.routes());
-  const res = await request(http.createServer(app.callback()))
-    .get('/echo/helloWorld')
-    .expect(200);
-
-  assert.deepStrictEqual(res.body, { echo: 'helloWorld' });
-});
-
-describe('Router#[verb]()', () => {
+describe('router.get() and other HTTP methods', () => {
   it('adds HEAD only once for routes supporting GET and HEAD', () => {
     const router = new Router().all('/all', () => {});
     router.register('/both', ['get', 'HEAD'], () => {});
@@ -1228,7 +1139,7 @@ describe('Router#[verb]()', () => {
     }
   });
 
-  it('registers route with with a given name and regexp path', () => {
+  it('registers a named route with a RegExp path', () => {
     const router = new Router();
     for (const method of methods) {
       assert.strictEqual(
@@ -1291,31 +1202,21 @@ describe('Router#[verb]()', () => {
     assert.strictEqual('param' in res.body, false);
   });
 
-  it('correctly returns an error when not passed a path for verb-specific registration (gh-147)', () => {
-    const router = new Router();
-    for (const el of methods) {
-      try {
-        (router as unknown as Record<string, Function>)[el](() => {});
-      } catch (err) {
-        assert.strictEqual(
-          (err as Error).message,
-          `You have to provide a path when adding a ${el} handler`
-        );
-      }
+  it('requires a path for each HTTP method (gh-147)', () => {
+    const router = new Router() as unknown as Record<string, Function>;
+    for (const method of methods) {
+      const message = `You have to provide a path when adding a ${method} handler`;
+      assert.throws(() => router[method](() => {}), { message });
     }
   });
 
-  it('correctly returns an error when not passed a path for "all" registration (gh-147)', () => {
+  it('requires a path for router.all() (gh-147)', () => {
     const router = new Router();
-    try {
+    assert.throws(
       // @ts-expect-error - testing invalid call without path
-      router.all(() => {});
-    } catch (err) {
-      assert.strictEqual(
-        (err as Error).message,
-        'You have to provide a path when adding an all handler'
-      );
-    }
+      () => router.all(() => {}),
+      { message: 'You have to provide a path when adding an all handler' }
+    );
   });
 
   it('validates parameters in route handlers (v14 approach for custom regex)', async () => {
@@ -1395,7 +1296,7 @@ describe('Router#[verb]()', () => {
   });
 });
 
-describe('Router#use()', () => {
+describe('router.use()', () => {
   it('uses router middleware without path', async () => {
     const app = new Koa();
     const router = new Router();
@@ -1666,463 +1567,422 @@ describe('Router#use()', () => {
 
     assert.strictEqual(res.body.auth, true);
   });
-});
 
-it('without path, does not set params.0 to the matched path - gh-247', async () => {
-  const app = new Koa();
-  const router = new Router();
+  it('keeps the matched path out of ctx.params[0] (gh-247)', async () => {
+    const app = new Koa();
+    const router = new Router();
 
-  router.use((_ctx, next) => {
-    return next();
-  });
-
-  router.get('/foo/:id', (ctx) => {
-    ctx.body = ctx.params;
-  });
-
-  app.use(router.routes());
-  const res = await request(http.createServer(app.callback()))
-    .get('/foo/815')
-    .expect(200);
-
-  assert.strictEqual(res.body.id, '815');
-  assert.strictEqual('0' in res.body, false);
-});
-
-it('does not add an erroneous (.*) to unprefiexed nested routers - gh-369 gh-410', async () => {
-  const app = new Koa();
-  const router = new Router();
-  const nested = new Router();
-  let called = 0;
-
-  nested
-    .get('/', (ctx, next) => {
-      ctx.body = 'root';
-      called += 1;
-      return next();
-    })
-    .get('/test', (ctx, next) => {
-      ctx.body = 'test';
-      called += 1;
+    router.use((_ctx, next) => {
       return next();
     });
 
-  router.use(nested.routes());
-  app.use(router.routes());
+    router.get('/foo/:id', (ctx) => {
+      ctx.body = ctx.params;
+    });
 
-  await request(app.callback()).get('/test').expect(200).expect('test');
+    app.use(router.routes());
+    const res = await request(http.createServer(app.callback()))
+      .get('/foo/815')
+      .expect(200);
 
-  assert.strictEqual(called, 1, 'too many routes matched');
-});
-
-it('assigns middleware to array of paths with function middleware and router need to nest. - gh-22', async () => {
-  const app = new Koa();
-  const base = new Router({ prefix: '/api' });
-  const nested = new Router({ prefix: '/qux' });
-  const pathList = ['/foo', '/bar'];
-
-  nested.get('/baz', (ctx) => {
-    ctx.body = {
-      foo: ctx.foo,
-      bar: ctx.bar,
-      baz: 'baz'
-    };
-  });
-
-  base.use(
-    pathList,
-    (ctx, next) => {
-      ctx.foo = 'foo';
-      ctx.bar = 'bar';
-
-      return next();
-    },
-    nested.routes()
-  );
-
-  app.use(base.routes());
-
-  await Promise.all(
-    pathList.map((pathname) =>
-      request(http.createServer(app.callback()))
-        .get(`/api${pathname}/qux/baz`)
-        .expect(200)
-    )
-  ).then((resList) => {
-    for (const res of resList) {
-      assert.deepStrictEqual(res.body, { foo: 'foo', bar: 'bar', baz: 'baz' });
-    }
+    assert.strictEqual(res.body.id, '815');
+    assert.strictEqual('0' in res.body, false);
   });
 });
 
-it('middleware with "/" in path array does not match all routes (gh-46)', async () => {
-  const app = new Koa();
-  const router = new Router({ prefix: '/account' });
-  let middlewareCalled = false;
+describe('router.use() mount paths', () => {
+  it('matches only the requested route on an unprefixed child (gh-369, gh-410)', async () => {
+    const app = new Koa();
+    const router = new Router();
+    const nested = new Router();
+    let called = 0;
 
-  router.use(['/signout', '/', '/update'], async (_ctx, next) => {
-    middlewareCalled = true;
-    await next();
-  });
-
-  router.post('/signin', (ctx) => {
-    ctx.body = 'signin';
-  });
-
-  router.delete('/signout', (ctx) => {
-    ctx.body = 'signout';
-  });
-
-  router.get('/', (ctx) => {
-    ctx.body = 'profile';
-  });
-
-  app.use(router.routes());
-
-  middlewareCalled = false;
-  await request(http.createServer(app.callback()))
-    .delete('/account/signout')
-    .expect(200);
-  assert.strictEqual(
-    middlewareCalled,
-    true,
-    'Middleware should run on /account/signout'
-  );
-
-  middlewareCalled = false;
-  await request(http.createServer(app.callback())).get('/account/').expect(200);
-  assert.strictEqual(
-    middlewareCalled,
-    true,
-    'Middleware should run on /account/'
-  );
-
-  middlewareCalled = false;
-  await request(http.createServer(app.callback()))
-    .post('/account/signin')
-    .expect(200);
-  assert.strictEqual(
-    middlewareCalled,
-    false,
-    'Middleware should NOT run on /account/signin'
-  );
-});
-
-it('nested router middleware does not affect unrelated routes (gh-90)', async () => {
-  const app = new Koa();
-  let checkAuthCalled = false;
-
-  const ajaxRouter = new Router({ prefix: '/a' });
-  ajaxRouter.use(async (_ctx, next) => {
-    checkAuthCalled = true;
-    await next();
-  });
-  ajaxRouter.get('/1', (ctx) => {
-    ctx.body = 'route-1';
-  });
-
-  const indexRouter = new Router();
-  indexRouter.get('/', (ctx) => {
-    ctx.body = 'index';
-  });
-  indexRouter.get('/about', (ctx) => {
-    ctx.body = 'about';
-  });
-
-  const mainRouter = new Router();
-  mainRouter.use(ajaxRouter.routes());
-  mainRouter.use(indexRouter.routes());
-
-  app.use(mainRouter.routes());
-
-  checkAuthCalled = false;
-  await request(http.createServer(app.callback())).get('/a/1').expect(200);
-  assert.strictEqual(checkAuthCalled, true, 'Middleware should run on /a/1');
-
-  checkAuthCalled = false;
-  await request(http.createServer(app.callback())).get('/about').expect(200);
-  assert.strictEqual(
-    checkAuthCalled,
-    false,
-    'Middleware should NOT run on /about'
-  );
-});
-
-it('nested router middleware has access to parent path parameters', async () => {
-  const app = new Koa();
-  let capturedUserId = null;
-
-  const usersRouter = new Router();
-  usersRouter.use(async (ctx, next) => {
-    capturedUserId = ctx.params.userId;
-    await next();
-  });
-  usersRouter.get('/', async (ctx) => {
-    ctx.body = {
-      id: ctx.params.userId,
-      name: 'John Doe'
-    };
-  });
-
-  const mainRouter = new Router();
-  mainRouter.use('/users/:userId', usersRouter.routes());
-
-  app.use(mainRouter.routes());
-
-  const res = await request(http.createServer(app.callback()))
-    .get('/users/123')
-    .expect(200);
-
-  assert.strictEqual(
-    capturedUserId,
-    '123',
-    'Nested router middleware should have access to parent params'
-  );
-  assert.strictEqual(res.body.id, '123');
-});
-
-it('mounts prefixed child middleware under a parameterized router prefix', async () => {
-  for (const prefix of ['/:rest', undefined]) {
-    const itemRouter = new Router({ prefix });
-    const childRouter = new Router({ prefix: '/child' });
-    const middlewareParameters: Record<string, string>[] = [];
-    childRouter
-      .use((ctx, next) => {
-        middlewareParameters.push({ ...ctx.params });
+    nested
+      .get('/', (ctx, next) => {
+        ctx.body = 'root';
+        called += 1;
         return next();
       })
-      .get('/detail', (ctx) => {
-        ctx.body = ctx.params;
+      .get('/test', (ctx, next) => {
+        ctx.body = 'test';
+        called += 1;
+        return next();
       });
-    const originalPath = childRouter.stack[0].path;
-    const originalOptions = { ...childRouter.stack[0].opts };
 
-    itemRouter.use(childRouter.routes());
-    if (!prefix) itemRouter.prefix('/:rest');
-    const app = new Koa().use(itemRouter.routes());
-    await request(app.callback())
-      .get('/123/child/detail')
-      .set('Connection', 'close')
-      .expect(200, { rest: '123' });
+    router.use(nested.routes());
+    app.use(router.routes());
 
-    assert.deepStrictEqual(middlewareParameters, [{ rest: '123' }]);
-    assert.strictEqual(
-      itemRouter.stack[0].match('/123/childish/detail'),
-      false
-    );
-    assert.strictEqual(childRouter.stack[0].path, originalPath);
-    assert.deepStrictEqual(childRouter.stack[0].opts, originalOptions);
-  }
-});
+    await request(app.callback()).get('/test').expect(200).expect('test');
 
-it('uses a same router middleware at given paths continuously - ZijianHe/koa-router#gh-244 gh-18', async () => {
-  const app = new Koa();
-  const base = new Router({ prefix: '/api' });
-  const nested = new Router({ prefix: '/qux' });
-
-  nested.get('/baz', (ctx) => {
-    ctx.body = {
-      foo: ctx.foo,
-      bar: ctx.bar,
-      baz: 'baz'
-    };
+    assert.strictEqual(called, 1, 'too many routes matched');
   });
 
-  base
-    .use(
-      '/foo',
+  it('mounts middleware and a child router at each path in an array (gh-22)', async () => {
+    const base = new Router({ prefix: '/api' });
+    const nested = new Router({ prefix: '/qux' });
+    nested.get('/baz', (ctx) => {
+      const { foo, bar } = ctx;
+      ctx.body = { foo, bar, baz: 'baz' };
+    });
+
+    base.use(
+      ['/foo', '/bar'],
       (ctx, next) => {
         ctx.foo = 'foo';
         ctx.bar = 'bar';
-
-        return next();
-      },
-      nested.routes()
-    )
-    .use(
-      '/bar',
-      (ctx, next) => {
-        ctx.foo = 'foo';
-        ctx.bar = 'bar';
-
         return next();
       },
       nested.routes()
     );
 
-  app.use(base.routes());
+    const client = request(new Koa().use(base.routes()).callback());
+    const expected = { foo: 'foo', bar: 'bar', baz: 'baz' };
+    await client.get('/api/foo/qux/baz').expect(200, expected);
+    await client.get('/api/bar/qux/baz').expect(200, expected);
+  });
 
-  await Promise.all(
-    ['/foo', '/bar'].map((pathname) =>
-      request(http.createServer(app.callback()))
-        .get(`/api${pathname}/qux/baz`)
-        .expect(200)
-    )
-  ).then((resList) => {
-    for (const res of resList) {
-      assert.deepStrictEqual(res.body, { foo: 'foo', bar: 'bar', baz: 'baz' });
+  it('middleware with "/" in path array does not match all routes (gh-46)', async () => {
+    const app = new Koa();
+    const router = new Router({ prefix: '/account' });
+    let middlewareCalled = false;
+
+    router.use(['/signout', '/', '/update'], async (_ctx, next) => {
+      middlewareCalled = true;
+      await next();
+    });
+
+    router.post('/signin', (ctx) => {
+      ctx.body = 'signin';
+    });
+
+    router.delete('/signout', (ctx) => {
+      ctx.body = 'signout';
+    });
+
+    router.get('/', (ctx) => {
+      ctx.body = 'profile';
+    });
+
+    app.use(router.routes());
+
+    middlewareCalled = false;
+    await request(http.createServer(app.callback()))
+      .delete('/account/signout')
+      .expect(200);
+    assert.strictEqual(
+      middlewareCalled,
+      true,
+      'Middleware should run on /account/signout'
+    );
+
+    middlewareCalled = false;
+    await request(http.createServer(app.callback()))
+      .get('/account/')
+      .expect(200);
+    assert.strictEqual(
+      middlewareCalled,
+      true,
+      'Middleware should run on /account/'
+    );
+
+    middlewareCalled = false;
+    await request(http.createServer(app.callback()))
+      .post('/account/signin')
+      .expect(200);
+    assert.strictEqual(
+      middlewareCalled,
+      false,
+      'Middleware should NOT run on /account/signin'
+    );
+  });
+
+  it('nested router middleware does not affect unrelated routes (gh-90)', async () => {
+    const app = new Koa();
+    let checkAuthCalled = false;
+
+    const ajaxRouter = new Router({ prefix: '/a' });
+    ajaxRouter.use(async (_ctx, next) => {
+      checkAuthCalled = true;
+      await next();
+    });
+    ajaxRouter.get('/1', (ctx) => {
+      ctx.body = 'route-1';
+    });
+
+    const indexRouter = new Router();
+    indexRouter.get('/', (ctx) => {
+      ctx.body = 'index';
+    });
+    indexRouter.get('/about', (ctx) => {
+      ctx.body = 'about';
+    });
+
+    const mainRouter = new Router();
+    mainRouter.use(ajaxRouter.routes());
+    mainRouter.use(indexRouter.routes());
+
+    app.use(mainRouter.routes());
+
+    checkAuthCalled = false;
+    await request(http.createServer(app.callback())).get('/a/1').expect(200);
+    assert.strictEqual(checkAuthCalled, true, 'Middleware should run on /a/1');
+
+    checkAuthCalled = false;
+    await request(http.createServer(app.callback())).get('/about').expect(200);
+    assert.strictEqual(
+      checkAuthCalled,
+      false,
+      'Middleware should NOT run on /about'
+    );
+  });
+
+  it('nested router middleware has access to parent path parameters', async () => {
+    const app = new Koa();
+    let capturedUserId = null;
+
+    const usersRouter = new Router();
+    usersRouter.use(async (ctx, next) => {
+      capturedUserId = ctx.params.userId;
+      await next();
+    });
+    usersRouter.get('/', async (ctx) => {
+      ctx.body = {
+        id: ctx.params.userId,
+        name: 'John Doe'
+      };
+    });
+
+    const mainRouter = new Router();
+    mainRouter.use('/users/:userId', usersRouter.routes());
+
+    app.use(mainRouter.routes());
+
+    const res = await request(http.createServer(app.callback()))
+      .get('/users/123')
+      .expect(200);
+
+    assert.strictEqual(
+      capturedUserId,
+      '123',
+      'Nested router middleware should have access to parent params'
+    );
+    assert.strictEqual(res.body.id, '123');
+  });
+
+  it('mounts prefixed child middleware under a parameterized router prefix', async () => {
+    for (const prefix of ['/:rest', undefined]) {
+      const itemRouter = new Router({ prefix });
+      const childRouter = new Router({ prefix: '/child' });
+      const middlewareParameters: Record<string, string>[] = [];
+      childRouter
+        .use((ctx, next) => {
+          middlewareParameters.push({ ...ctx.params });
+          return next();
+        })
+        .get('/detail', (ctx) => {
+          ctx.body = ctx.params;
+        });
+      const originalPath = childRouter.stack[0].path;
+      const originalOptions = { ...childRouter.stack[0].opts };
+
+      itemRouter.use(childRouter.routes());
+      if (!prefix) itemRouter.prefix('/:rest');
+      const app = new Koa().use(itemRouter.routes());
+      await request(app.callback())
+        .get('/123/child/detail')
+        .set('Connection', 'close')
+        .expect(200, { rest: '123' });
+
+      assert.deepStrictEqual(middlewareParameters, [{ rest: '123' }]);
+      assert.strictEqual(
+        itemRouter.stack[0].match('/123/childish/detail'),
+        false
+      );
+      assert.strictEqual(childRouter.stack[0].path, originalPath);
+      assert.deepStrictEqual(childRouter.stack[0].opts, originalOptions);
     }
   });
+
+  it('mounts the same child router on two paths (ZijianHe/koa-router#244, gh-18)', async () => {
+    const base = new Router({ prefix: '/api' });
+    const nested = new Router({ prefix: '/qux' });
+    nested.get('/baz', (ctx) => {
+      const { foo, bar } = ctx;
+      ctx.body = { foo, bar, baz: 'baz' };
+    });
+    const middleware: RouterMiddleware = (ctx, next) => {
+      ctx.foo = 'foo';
+      ctx.bar = 'bar';
+      return next();
+    };
+    base.use('/foo', middleware, nested.routes());
+    base.use('/bar', middleware, nested.routes());
+
+    const client = request(new Koa().use(base.routes()).callback());
+    const expected = { foo: 'foo', bar: 'bar', baz: 'baz' };
+    await client.get('/api/foo/qux/baz').expect(200, expected);
+    await client.get('/api/bar/qux/baz').expect(200, expected);
+  });
+
+  it('requires middleware after a path', () => {
+    const router = new Router();
+
+    assert.throws(() => {
+      // @ts-expect-error A path alone is invalid at runtime.
+      router.use('/path');
+    }, /You must provide at least one middleware function/);
+  });
+
+  it('requires middleware after an array of paths', () => {
+    const router = new Router();
+
+    assert.throws(() => {
+      // @ts-expect-error A path array also requires middleware.
+      router.use(['/path1', '/path2']);
+    }, /You must provide at least one middleware function/);
+  });
+
+  it('keeps parent param handlers on the mounted layers only', async () => {
+    const calls: string[] = [];
+    const handler: RouterMiddleware = (ctx) => {
+      ctx.status = 204;
+    };
+    const child = new Router().get('/first/:id', handler);
+    child.param('id', (value, _ctx, next) => {
+      calls.push('child ' + value);
+      return next();
+    });
+    const parent = new Router().param('id', (value, _ctx, next) => {
+      calls.push('parent ' + value);
+      return next();
+    });
+    parent.use('/api', child.routes());
+    child.get('/later/:id', handler);
+
+    const app = new Koa().use(parent.routes()).use(child.routes());
+    const client = request(app.callback());
+    await client.get('/api/first/1').expect(204);
+    assert.deepStrictEqual(calls, ['child 1', 'parent 1']);
+
+    calls.length = 0;
+    await client.get('/first/1').expect(204);
+    await client.get('/later/2').expect(204);
+    assert.deepStrictEqual(calls, ['child 1', 'child 2']);
+  });
+
+  it('preserves shared parameter handler order when changing a parent prefix', async () => {
+    const shared: RouterParameterMiddleware = async (_id, ctx, next) => {
+      ctx.state.shared = true;
+      await next();
+    };
+    const child = new Router().param('id', shared);
+    child.param('id', async (_id, ctx, next) => {
+      ctx.state.sharedRanFirst = ctx.state.shared;
+      await next();
+    });
+    child.get('/items/:id', (ctx) => {
+      ctx.body = ctx.state;
+    });
+    const parent = new Router().param('id', shared).use(child.routes());
+    parent.prefix('/:tenant');
+    const app = new Koa().use(parent.routes());
+    await request(app.callback())
+      .get('/acme/items/1')
+      .expect(200, { shared: true, sharedRanFirst: true });
+  });
+
+  it('copies the middleware stack when mounting a child', () => {
+    const router1 = new Router();
+    router1.get('/test', (ctx) => {
+      ctx.body = 'original';
+    });
+
+    const router2 = new Router();
+    router2.use(router1.routes());
+
+    const originalLayer = router1.stack[0];
+    const clonedLayer = router2.stack[0];
+
+    const testMiddleware: RouterMiddleware = (ctx) => {
+      ctx.body = 'modified';
+    };
+    clonedLayer.stack.push(testMiddleware);
+
+    assert.notStrictEqual(
+      originalLayer.stack.length,
+      clonedLayer.stack.length,
+      'Cloned layer stack should be independent of original'
+    );
+  });
+
+  it('copies the methods array when mounting a child', () => {
+    const router1 = new Router();
+    router1.get('/test', (ctx) => {
+      ctx.body = 'test';
+    });
+
+    const router2 = new Router();
+    router2.use(router1.routes());
+
+    const originalLayer = router1.stack[0];
+    const clonedLayer = router2.stack[0];
+
+    clonedLayer.methods.push('POST');
+
+    assert.ok(
+      !originalLayer.methods.includes('POST'),
+      'Original layer methods should not include POST'
+    );
+  });
+
+  it('copies layer options when mounting a child', () => {
+    const router1 = new Router();
+    router1.get('/test', (ctx) => {
+      ctx.body = 'test';
+    });
+
+    const router2 = new Router();
+    router2.use(router1.routes());
+
+    const originalLayer = router1.stack[0];
+    const clonedLayer = router2.stack[0];
+
+    clonedLayer.opts.sensitive = true;
+
+    assert.strictEqual(
+      originalLayer.opts.sensitive,
+      false,
+      'Original layer opts should not be modified'
+    );
+  });
+
+  it('runs the same middleware on each path in an array', async () => {
+    const app = new Koa();
+    const router = new Router();
+    const visited: string[] = [];
+
+    router.use(['/path1', '/path2'], (ctx, next) => {
+      visited.push(ctx.path);
+      return next();
+    });
+
+    router.get('/path1', (ctx) => {
+      ctx.body = 'path1';
+    });
+    router.get('/path2', (ctx) => {
+      ctx.body = 'path2';
+    });
+
+    app.use(router.routes());
+
+    await request(http.createServer(app.callback())).get('/path1').expect(200);
+    await request(http.createServer(app.callback())).get('/path2').expect(200);
+
+    assert.deepStrictEqual(visited, ['/path1', '/path2']);
+  });
 });
 
-it('should throw error when called without any middleware functions', () => {
-  const router = new Router();
-
-  assert.throws(() => {
-    // @ts-expect-error A path alone is invalid at runtime.
-    router.use('/path');
-  }, /You must provide at least one middleware function/);
-});
-
-it('should throw error when called with only path array and no middleware', () => {
-  const router = new Router();
-
-  assert.throws(() => {
-    // @ts-expect-error A path array also requires middleware.
-    router.use(['/path1', '/path2']);
-  }, /You must provide at least one middleware function/);
-});
-
-it('keeps parent param handlers on the mounted layers only', async () => {
-  const calls: string[] = [];
-  const handler: RouterMiddleware = (ctx) => {
-    ctx.status = 204;
-  };
-  const child = new Router().get('/first/:id', handler);
-  child.param('id', (value, _ctx, next) => {
-    calls.push('child ' + value);
-    return next();
-  });
-  const parent = new Router().param('id', (value, _ctx, next) => {
-    calls.push('parent ' + value);
-    return next();
-  });
-  parent.use('/api', child.routes());
-  child.get('/later/:id', handler);
-
-  const app = new Koa().use(parent.routes()).use(child.routes());
-  const client = request(app.callback());
-  await client.get('/api/first/1').expect(204);
-  assert.deepStrictEqual(calls, ['child 1', 'parent 1']);
-
-  calls.length = 0;
-  await client.get('/first/1').expect(204);
-  await client.get('/later/2').expect(204);
-  assert.deepStrictEqual(calls, ['child 1', 'child 2']);
-});
-
-it('preserves shared parameter handler order when changing a parent prefix', async () => {
-  const shared: RouterParameterMiddleware = async (_id, ctx, next) => {
-    ctx.state.shared = true;
-    await next();
-  };
-  const child = new Router().param('id', shared);
-  child.param('id', async (_id, ctx, next) => {
-    ctx.state.sharedRanFirst = ctx.state.shared;
-    await next();
-  });
-  child.get('/items/:id', (ctx) => {
-    ctx.body = ctx.state;
-  });
-  const parent = new Router().param('id', shared).use(child.routes());
-  parent.prefix('/:tenant');
-  const app = new Koa().use(parent.routes());
-  await request(app.callback())
-    .get('/acme/items/1')
-    .expect(200, { shared: true, sharedRanFirst: true });
-});
-
-it('should not share middleware stack between original and nested router layers', () => {
-  const router1 = new Router();
-  router1.get('/test', (ctx) => {
-    ctx.body = 'original';
-  });
-
-  const router2 = new Router();
-  router2.use(router1.routes());
-
-  const originalLayer = router1.stack[0];
-  const clonedLayer = router2.stack[0];
-
-  const testMiddleware: RouterMiddleware = (ctx) => {
-    ctx.body = 'modified';
-  };
-  clonedLayer.stack.push(testMiddleware);
-
-  assert.notStrictEqual(
-    originalLayer.stack.length,
-    clonedLayer.stack.length,
-    'Cloned layer stack should be independent of original'
-  );
-});
-
-it('should not share methods array between original and nested router layers', () => {
-  const router1 = new Router();
-  router1.get('/test', (ctx) => {
-    ctx.body = 'test';
-  });
-
-  const router2 = new Router();
-  router2.use(router1.routes());
-
-  const originalLayer = router1.stack[0];
-  const clonedLayer = router2.stack[0];
-
-  clonedLayer.methods.push('POST');
-
-  assert.ok(
-    !originalLayer.methods.includes('POST'),
-    'Original layer methods should not include POST'
-  );
-});
-
-it('should not share opts between original and nested router layers', () => {
-  const router1 = new Router();
-  router1.get('/test', (ctx) => {
-    ctx.body = 'test';
-  });
-
-  const router2 = new Router();
-  router2.use(router1.routes());
-
-  const originalLayer = router1.stack[0];
-  const clonedLayer = router2.stack[0];
-
-  clonedLayer.opts.sensitive = true;
-
-  assert.strictEqual(
-    originalLayer.opts.sensitive,
-    false,
-    'Original layer opts should not be modified'
-  );
-});
-
-it('should accept valid string arrays as multiple paths', async () => {
-  const app = new Koa();
-  const router = new Router();
-  const visited: string[] = [];
-
-  router.use(['/path1', '/path2'], (ctx, next) => {
-    visited.push(ctx.path);
-    return next();
-  });
-
-  router.get('/path1', (ctx) => {
-    ctx.body = 'path1';
-  });
-  router.get('/path2', (ctx) => {
-    ctx.body = 'path2';
-  });
-
-  app.use(router.routes());
-
-  await request(http.createServer(app.callback())).get('/path1').expect(200);
-  await request(http.createServer(app.callback())).get('/path2').expect(200);
-
-  assert.deepStrictEqual(visited, ['/path1', '/path2']);
-});
-
-describe('Router#register()', () => {
+describe('router.register()', () => {
   it('passes explicit trailing and delimiter options to path-to-regexp', () => {
     const router = new Router();
     router.register('/items', ['GET'], () => {}, { trailing: false });
@@ -2146,7 +2006,7 @@ describe('Router#register()', () => {
   });
 });
 
-describe('Router#redirect()', () => {
+describe('router.redirect()', () => {
   it('keeps reserved characters encoded in a generated redirect target', async () => {
     const router = new Router();
     router.get('old', '/old', () => {});
@@ -2221,58 +2081,58 @@ describe('Router#redirect()', () => {
 
     assert.strictEqual(res.headers.location, '/new');
   });
+
+  it('redirects using symbols as route names', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    const homeSymbol = Symbol('home');
+    const signUpFormSymbol = Symbol('sign-up-form');
+    router.get(homeSymbol, '/', () => {});
+    router.get(signUpFormSymbol, '/sign-up-form', () => {});
+    router.redirect(homeSymbol, signUpFormSymbol);
+    const res = await request(http.createServer(app.callback()))
+      .post('/')
+      .expect(301);
+    assert.strictEqual(res.header.location, '/sign-up-form');
+  });
+
+  it('rejects unknown source and destination names', () => {
+    const router = new Router();
+    assert.throws(() => router.redirect('missing', '/destination'));
+    assert.throws(() => router.redirect('/source', 'missing'));
+    assert.throws(() => router.redirect(Symbol('missing'), '/destination'));
+    assert.throws(() => router.redirect('/source', Symbol('missing')));
+  });
+
+  it('redirects to external sites', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    router.redirect('/', 'https://www.example.com');
+    const res = await request(http.createServer(app.callback()))
+      .post('/')
+      .expect(301);
+    assert.strictEqual(res.header.location, 'https://www.example.com/');
+  });
+
+  it('redirects to any external protocol', async () => {
+    const app = new Koa();
+    const router = new Router();
+    app.use(router.routes());
+    router.redirect('/', 'my-custom-app-protocol://www.example.com/foo');
+    const res = await request(http.createServer(app.callback()))
+      .post('/')
+      .expect(301);
+
+    assert.strictEqual(
+      res.header.location,
+      'my-custom-app-protocol://www.example.com/foo'
+    );
+  });
 });
 
-it('redirects using symbols as route names', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  const homeSymbol = Symbol('home');
-  const signUpFormSymbol = Symbol('sign-up-form');
-  router.get(homeSymbol, '/', () => {});
-  router.get(signUpFormSymbol, '/sign-up-form', () => {});
-  router.redirect(homeSymbol, signUpFormSymbol);
-  const res = await request(http.createServer(app.callback()))
-    .post('/')
-    .expect(301);
-  assert.strictEqual(res.header.location, '/sign-up-form');
-});
-
-it('throws an error if no route is found for name', () => {
-  const router = new Router();
-  assert.throws(() => router.redirect('missing', '/destination'));
-  assert.throws(() => router.redirect('/source', 'missing'));
-  assert.throws(() => router.redirect(Symbol('missing'), '/destination'));
-  assert.throws(() => router.redirect('/source', Symbol('missing')));
-});
-
-it('redirects to external sites', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  router.redirect('/', 'https://www.example.com');
-  const res = await request(http.createServer(app.callback()))
-    .post('/')
-    .expect(301);
-  assert.strictEqual(res.header.location, 'https://www.example.com/');
-});
-
-it('redirects to any external protocol', async () => {
-  const app = new Koa();
-  const router = new Router();
-  app.use(router.routes());
-  router.redirect('/', 'my-custom-app-protocol://www.example.com/foo');
-  const res = await request(http.createServer(app.callback()))
-    .post('/')
-    .expect(301);
-
-  assert.strictEqual(
-    res.header.location,
-    'my-custom-app-protocol://www.example.com/foo'
-  );
-});
-
-describe('Router#route()', () => {
+describe('router.route()', () => {
   it('inherits routes from nested router', () => {
     const subrouter = new Router().get('child', '/hello', (ctx) => {
       ctx.body = { hello: 'world' };
@@ -2305,7 +2165,7 @@ describe('Router#route()', () => {
   });
 });
 
-describe('Router#url()', () => {
+describe('router.url()', () => {
   it('requires own parameter values even for names on Object.prototype', () => {
     const router = new Router().get('user', '/users/:id', () => {});
     const inherited = Object.create({ id: 'default' });
@@ -2405,44 +2265,37 @@ describe('Router#url()', () => {
     assert.strictEqual(url, '/books/chapters/Learning%20ECMA6/pages/123');
   });
 
-  it('generates URL for given route name with params and query params', () => {
-    const router = new Router();
+  it('accepts query strings and query objects with named or positional parameters', () => {
+    const router = new Router().get('books', '/books/:category/:id', () => {});
+    const params = { category: 'programming', id: 4 };
     const query = { page: 3, limit: 10 };
+    const expected = '/books/programming/4?page=3&limit=10';
 
-    router.get('books', '/books/:category/:id', (ctx) => {
-      ctx.status = 204;
-    });
-    let url = router.url('books', 'programming', 4, { query });
-    assert.strictEqual(url, '/books/programming/4?page=3&limit=10');
-    url = router.url('books', { category: 'programming', id: 4 }, { query });
-    assert.strictEqual(url, '/books/programming/4?page=3&limit=10');
-    url = router.url(
-      'books',
-      { category: 'programming', id: 4 },
-      { query: 'page=3&limit=10' }
+    assert.strictEqual(
+      router.url('books', 'programming', 4, { query }),
+      expected
     );
-    assert.strictEqual(url, '/books/programming/4?page=3&limit=10');
+    assert.strictEqual(router.url('books', params, { query }), expected);
+    assert.strictEqual(
+      router.url('books', params, { query: 'page=3&limit=10' }),
+      expected
+    );
   });
 
-  it('generates URL for given route name without params and query params', () => {
-    let url;
-    const router = new Router();
-    router.get('books', '/books', (ctx) => {
-      ctx.status = 204;
-    });
-    url = router.url('books');
-    assert.strictEqual(url, '/books');
-    url = router.url('books');
-    assert.strictEqual(url, '/books');
-    url = router.url('books');
-    assert.strictEqual(url, '/books');
-    url = router.url('books', {}, { query: { page: 3, limit: 10 } });
-    assert.strictEqual(url, '/books?page=3&limit=10');
-    url = router.url('books', {}, { query: 'page=3&limit=10' });
-    assert.strictEqual(url, '/books?page=3&limit=10');
+  it('accepts separate query options on a route without parameters', () => {
+    const router = new Router().get('books', '/books', () => {});
+    const query = { page: 3, limit: 10 };
+    const expected = '/books?page=3&limit=10';
+
+    assert.strictEqual(router.url('books'), '/books');
+    assert.strictEqual(router.url('books', {}, { query }), expected);
+    assert.strictEqual(
+      router.url('books', {}, { query: 'page=3&limit=10' }),
+      expected
+    );
   });
 
-  it('generates URL for given route name without params and query params', () => {
+  it('accepts inline query options on a route without parameters', () => {
     const router = new Router();
     router.get('category', '/category', (ctx) => {
       ctx.status = 204;
@@ -2466,14 +2319,6 @@ describe('Router#url()', () => {
 
     assert.strictEqual(router.url('Picard') instanceof Error, true);
     assert.strictEqual(router.url(Symbol('books')) instanceof Error, true);
-  });
-
-  it('escapes using encodeURIComponent()', () => {
-    const url = Router.url('/:category/:title', {
-      category: 'programming',
-      title: 'how to node & js/ts'
-    });
-    assert.strictEqual(url, '/programming/how%20to%20node%20%26%20js%2Fts');
   });
 
   it('should preserve route params when query option is also provided', () => {
@@ -2540,7 +2385,143 @@ describe('Router#url()', () => {
   });
 });
 
-describe('Router#param()', () => {
+describe('Router.url()', () => {
+  it('generates route URL', () => {
+    const url = Router.url('/:category/:title', {
+      category: 'programming',
+      title: 'how-to-node'
+    });
+    assert.strictEqual(url, '/programming/how-to-node');
+  });
+
+  it('escapes using encodeURIComponent()', () => {
+    const url = Router.url(
+      '/:category/:title',
+      { category: 'programming', title: 'how to node' },
+      { encode: encodeURIComponent }
+    );
+    assert.strictEqual(url, '/programming/how%20to%20node');
+  });
+
+  it('accepts query strings and query objects with route parameters', () => {
+    const path = '/books/:category/:id';
+    const params = { category: 'programming', id: 4 };
+    const query = { page: 3, limit: 10 };
+    const expected = '/books/programming/4?page=3&limit=10';
+
+    assert.strictEqual(Router.url(path, 'programming', 4, { query }), expected);
+    assert.strictEqual(Router.url(path, params, { query }), expected);
+    assert.strictEqual(
+      Router.url(path, params, { query: 'page=3&limit=10' }),
+      expected
+    );
+  });
+
+  it('adds a query to a path without parameters', () => {
+    const url = Router.url('/category', {
+      query: { page: 3, limit: 10 }
+    });
+    assert.strictEqual(url, '/category?page=3&limit=10');
+  });
+
+  it('encodes reserved characters in a path parameter by default', () => {
+    const url = Router.url('/:category/:title', {
+      category: 'programming',
+      title: 'how to node & js/ts'
+    });
+    assert.strictEqual(url, '/programming/how%20to%20node%20%26%20js%2Fts');
+  });
+});
+
+describe('URL parameters in router.url() and Router.url()', () => {
+  it('keeps positional values for required parameters after optional groups', () => {
+    const path = '/api{/:version}/items/:id';
+    const router = new Router({ prefix: '/api{/:version}' });
+    router.get('item', '/items/:id', () => {});
+
+    assert.strictEqual(Router.url(path, 7), '/api/items/7');
+    assert.strictEqual(router.url('item', 7), '/api/items/7');
+    assert.strictEqual(Router.url(path, 'v1', 7), '/api/v1/items/7');
+    assert.strictEqual(Router.url(path, undefined, 7), '/api/items/7');
+    assert.strictEqual(router.url('item', { id: 7 }), '/api/items/7');
+  });
+
+  it('skips optional groups between positional values with query options', () => {
+    const path = '/users/:user{/:section}/items/:id';
+    const options = { query: { page: 2 } };
+    const url = Router.url(path, [3, 7], options);
+    assert.strictEqual(url, '/users/3/items/7?page=2');
+  });
+
+  it('binds positional values in required parameter order when an optional name repeats', () => {
+    const path = '/api{/:id}/:kind/:id';
+    const router = new Router().get('item', path, () => {});
+    const expected = '/api/7/book/7';
+    assert.strictEqual(Router.url(path, 'book', '7'), expected);
+    assert.strictEqual(router.url('item', 'book', '7'), expected);
+    assert.strictEqual(router.url('item', ['book', '7']), expected);
+    assert.strictEqual(Router.url(path, '7', 'book'), '/api/book/7/book');
+    assert.strictEqual(Router.url(path, '7', 'book', '8'), '/api/8/book/8');
+    assert.strictEqual(router.url('item', { id: '7', kind: 'book' }), expected);
+  });
+
+  it('expands positional wildcard values when encoding is disabled', () => {
+    const path = '/api{/:version}/files/*parts';
+    const router = new Router().get('file', path, () => {});
+    const options = { encode: false } as const;
+    assert.strictEqual(
+      Router.url(path, ['v1', 'a'], options),
+      '/api/v1/files/a'
+    );
+    assert.strictEqual(router.url('file', ['a/b'], options), '/api/files/a/b');
+  });
+
+  it('keeps wildcard segments together after an optional prefix', () => {
+    const path = '/api{/:version}/files/*parts';
+    const parts = ['a', 'b'];
+    assert.strictEqual(Router.url(path, parts), '/api/files/a/b');
+    assert.strictEqual(Router.url(path, ['v1', parts]), '/api/v1/files/a/b');
+  });
+
+  it('uses named and positional parameters inside optional groups', () => {
+    const path = '/user{/:id{/:section}}';
+    assert.strictEqual(Router.url(path, { id: 42 }), '/user/42');
+    assert.strictEqual(
+      Router.url(path, 42, 'some info'),
+      '/user/42/some%20info'
+    );
+    assert.strictEqual(Router.url(path), '/user');
+  });
+
+  it('accepts explicit undefined options after a positional array', () => {
+    const path = '/:a/:b';
+    const router = new Router().get('pair', path, () => {});
+    assert.strictEqual(Router.url(path, [1, 2], undefined), '/1/2');
+    assert.strictEqual(router.url('pair', [1, 2], undefined), '/1/2');
+    assert.strictEqual(Router.url('/*parts', ['a', 'b'], undefined), '/a/b');
+  });
+
+  it('preserves wildcard arrays and query options', () => {
+    const parts = ['a b', 'c.txt'];
+    const router = new Router().get('file', '/files/*parts', () => {});
+    assert.strictEqual(router.url('file', { parts }), '/files/a%20b/c.txt');
+    assert.strictEqual(
+      Router.url('/files{/*parts}', { parts, query: 'v=1' }),
+      '/files/a%20b/c.txt?v=1'
+    );
+    assert.strictEqual(Router.url('/files{/*parts}', {}), '/files');
+    assert.strictEqual(
+      Router.url('/user/:id/*parts', 42, parts),
+      '/user/42/a%20b/c.txt'
+    );
+  });
+
+  it('rejects missing positional values instead of generating undefined segments', () => {
+    assert.throws(() => Router.url('/a/:x/b/:y', 3), /Missing parameters: y/);
+  });
+});
+
+describe('router.param()', () => {
   it('handles names inherited from Object.prototype in either registration order', async () => {
     const router = new Router();
     const capture: RouterParameterMiddleware = async (value, ctx, next) => {
@@ -3031,7 +3012,7 @@ describe('Router#param()', () => {
   });
 });
 
-describe('Router#opts', () => {
+describe('Router options', () => {
   it('applies router-level trailing and delimiter options', () => {
     const router = new Router({ trailing: false, delimiter: '.' });
     router.get('/file/:name', () => {});
@@ -3053,23 +3034,7 @@ describe('Router#opts', () => {
     );
   });
 
-  it('responds with 200', async () => {
-    const app = new Koa();
-    const router = new Router({
-      strict: true
-    });
-    router.get('/info', (ctx) => {
-      ctx.body = 'hello';
-    });
-    const res = await request(
-      http.createServer(app.use(router.routes()).callback())
-    )
-      .get('/info')
-      .expect(200);
-    assert.strictEqual(res.text, 'hello');
-  });
-
-  it('should allow setting a prefix', async () => {
+  it('extracts a parameter from the router prefix', async () => {
     const app = new Koa();
     const routes = new Router({ prefix: '/things/:thing_id' });
 
@@ -3084,53 +3049,9 @@ describe('Router#opts', () => {
       .expect(200);
     assert.strictEqual(res.body.thing_id, '1');
   });
-
-  it('responds with 404 when has a trailing slash', async () => {
-    const app = new Koa();
-    const router = new Router({
-      strict: true
-    });
-    router.get('/info', (ctx) => {
-      ctx.body = 'hello';
-    });
-    await request(http.createServer(app.use(router.routes()).callback()))
-      .get('/info/')
-      .expect(404);
-  });
 });
 
-describe('use middleware with opts', () => {
-  it('responds with 200', async () => {
-    const app = new Koa();
-    const router = new Router({
-      strict: true
-    });
-    router.get('/info', (ctx) => {
-      ctx.body = 'hello';
-    });
-    const res = await request(
-      http.createServer(app.use(router.routes()).callback())
-    )
-      .get('/info')
-      .expect(200);
-    assert.strictEqual(res.text, 'hello');
-  });
-
-  it('responds with 404 when has a trailing slash', async () => {
-    const app = new Koa();
-    const router = new Router({
-      strict: true
-    });
-    router.get('/info', (ctx) => {
-      ctx.body = 'hello';
-    });
-    await request(http.createServer(app.use(router.routes()).callback()))
-      .get('/info/')
-      .expect(404);
-  });
-});
-
-describe('router.routes()', () => {
+describe('router.routes() matched route metadata', () => {
   it('should return composed middleware', async () => {
     const app = new Koa();
     const router = new Router();
@@ -3219,27 +3140,22 @@ describe('router.routes()', () => {
       .expect(200);
   });
 
-  it('sets correct `_matchedRouteName` with nested routers and middleware (gh-105)', async () => {
+  it('sets _matchedRouteName for parent and nested routes (gh-105)', async () => {
     const app = new Koa();
     const router = new Router();
-    const nestedRouter = new Router();
+    const nested = new Router();
+    const showName: RouterMiddleware = (ctx) => {
+      ctx.body = ctx._matchedRouteName;
+    };
 
-    router.get('main#info', '/info', (ctx) => {
-      assert.strictEqual(ctx._matchedRouteName, 'main#info');
-      ctx.body = { route: 'main' };
-    });
-
-    nestedRouter.get('nested#updates', '/updates', (ctx) => {
-      assert.strictEqual(ctx._matchedRouteName, 'nested#updates');
-      ctx.body = { route: 'nested' };
-    });
-
-    router.use('/v1/api', nestedRouter.routes());
+    router.get('main#info', '/info', showName);
+    nested.get('nested#updates', '/updates', showName);
+    router.use('/v1/api', nested.routes());
     app.use(router.routes());
 
-    await request(http.createServer(app.callback()))
-      .get('/v1/api/updates')
-      .expect(200);
+    const client = request(app.callback());
+    await client.get('/info').expect(200, 'main#info');
+    await client.get('/v1/api/updates').expect(200, 'nested#updates');
   });
 
   it('places a `routerPath` value on the context for current route', async () => {
@@ -3256,26 +3172,26 @@ describe('router.routes()', () => {
       .expect(200);
   });
 
-  it('places a `_matchedRoute` value on the context for current route', async () => {
+  it('updates _matchedRoute as each matching route runs', async () => {
     const app = new Koa();
     const router = new Router();
 
-    router.get('/users/list', (ctx) => {
-      assert(ctx._matchedRoute, '/users/list');
-      ctx.status = 200;
+    router.get('/users/list', async (ctx, next) => {
+      ctx.state.first = ctx._matchedRoute;
+      await next();
     });
     router.get('/users/:id', (ctx) => {
-      assert.strictEqual(ctx._matchedRoute, '/users/:id');
-      ctx.status = 200;
+      ctx.body = [ctx.state.first, ctx._matchedRoute];
     });
 
-    await request(http.createServer(app.use(router.routes()).callback()))
+    app.use(router.routes());
+    await request(app.callback())
       .get('/users/list')
-      .expect(200);
+      .expect(200, ['/users/list', '/users/:id']);
   });
 });
 
-describe('If no HEAD method, default to GET', () => {
+describe('router.head() and GET fallback', () => {
   it('should default to GET', async () => {
     const app = new Koa();
     const router = new Router();
@@ -3458,7 +3374,7 @@ describe('If no HEAD method, default to GET', () => {
   });
 });
 
-describe('Router#prefix', () => {
+describe('router.prefix()', () => {
   it('should set opts.prefix', () => {
     const router = new Router();
     assert.strictEqual('prefix' in router.opts, false);
@@ -4461,137 +4377,7 @@ describe('Router#prefix', () => {
   });
 });
 
-describe('Static Router#url()', () => {
-  it('keeps positional values for required parameters after optional groups', () => {
-    const path = '/api{/:version}/items/:id';
-    const router = new Router({ prefix: '/api{/:version}' });
-    router.get('item', '/items/:id', () => {});
-
-    assert.strictEqual(Router.url(path, 7), '/api/items/7');
-    assert.strictEqual(router.url('item', 7), '/api/items/7');
-    assert.strictEqual(Router.url(path, 'v1', 7), '/api/v1/items/7');
-    assert.strictEqual(Router.url(path, undefined, 7), '/api/items/7');
-    assert.strictEqual(router.url('item', { id: 7 }), '/api/items/7');
-  });
-
-  it('skips optional groups between positional values with query options', () => {
-    const path = '/users/:user{/:section}/items/:id';
-    const options = { query: { page: 2 } };
-    const url = Router.url(path, [3, 7], options);
-    assert.strictEqual(url, '/users/3/items/7?page=2');
-  });
-
-  it('binds positional values in required parameter order when an optional name repeats', () => {
-    const path = '/api{/:id}/:kind/:id';
-    const router = new Router().get('item', path, () => {});
-    const expected = '/api/7/book/7';
-    assert.strictEqual(Router.url(path, 'book', '7'), expected);
-    assert.strictEqual(router.url('item', 'book', '7'), expected);
-    assert.strictEqual(router.url('item', ['book', '7']), expected);
-    assert.strictEqual(Router.url(path, '7', 'book'), '/api/book/7/book');
-    assert.strictEqual(Router.url(path, '7', 'book', '8'), '/api/8/book/8');
-    assert.strictEqual(router.url('item', { id: '7', kind: 'book' }), expected);
-  });
-
-  it('expands positional wildcard values when encoding is disabled', () => {
-    const path = '/api{/:version}/files/*parts';
-    const router = new Router().get('file', path, () => {});
-    const options = { encode: false } as const;
-    assert.strictEqual(
-      Router.url(path, ['v1', 'a'], options),
-      '/api/v1/files/a'
-    );
-    assert.strictEqual(router.url('file', ['a/b'], options), '/api/files/a/b');
-  });
-
-  it('keeps wildcard segments together after an optional prefix', () => {
-    const path = '/api{/:version}/files/*parts';
-    const parts = ['a', 'b'];
-    assert.strictEqual(Router.url(path, parts), '/api/files/a/b');
-    assert.strictEqual(Router.url(path, ['v1', parts]), '/api/v1/files/a/b');
-  });
-
-  it('uses named and positional parameters inside optional groups', () => {
-    const path = '/user{/:id{/:section}}';
-    assert.strictEqual(Router.url(path, { id: 42 }), '/user/42');
-    assert.strictEqual(
-      Router.url(path, 42, 'some info'),
-      '/user/42/some%20info'
-    );
-    assert.strictEqual(Router.url(path), '/user');
-  });
-
-  it('accepts explicit undefined options after a positional array', () => {
-    const path = '/:a/:b';
-    const router = new Router().get('pair', path, () => {});
-    assert.strictEqual(Router.url(path, [1, 2], undefined), '/1/2');
-    assert.strictEqual(router.url('pair', [1, 2], undefined), '/1/2');
-    assert.strictEqual(Router.url('/*parts', ['a', 'b'], undefined), '/a/b');
-  });
-
-  it('preserves wildcard arrays and query options', () => {
-    const parts = ['a b', 'c.txt'];
-    const router = new Router().get('file', '/files/*parts', () => {});
-    assert.strictEqual(router.url('file', { parts }), '/files/a%20b/c.txt');
-    assert.strictEqual(
-      Router.url('/files{/*parts}', { parts, query: 'v=1' }),
-      '/files/a%20b/c.txt?v=1'
-    );
-    assert.strictEqual(Router.url('/files{/*parts}', {}), '/files');
-    assert.strictEqual(
-      Router.url('/user/:id/*parts', 42, parts),
-      '/user/42/a%20b/c.txt'
-    );
-  });
-
-  it('rejects missing positional values instead of generating undefined segments', () => {
-    assert.throws(() => Router.url('/a/:x/b/:y', 3), /Missing parameters: y/);
-  });
-
-  it('generates route URL', () => {
-    const url = Router.url('/:category/:title', {
-      category: 'programming',
-      title: 'how-to-node'
-    });
-    assert.strictEqual(url, '/programming/how-to-node');
-  });
-
-  it('escapes using encodeURIComponent()', () => {
-    const url = Router.url(
-      '/:category/:title',
-      { category: 'programming', title: 'how to node' },
-      { encode: encodeURIComponent }
-    );
-    assert.strictEqual(url, '/programming/how%20to%20node');
-  });
-
-  it('generates route URL with params and query params', async () => {
-    const query = { page: 3, limit: 10 };
-    let url = Router.url('/books/:category/:id', 'programming', 4, { query });
-    assert.strictEqual(url, '/books/programming/4?page=3&limit=10');
-    url = Router.url(
-      '/books/:category/:id',
-      { category: 'programming', id: 4 },
-      { query }
-    );
-    assert.strictEqual(url, '/books/programming/4?page=3&limit=10');
-    url = Router.url(
-      '/books/:category/:id',
-      { category: 'programming', id: 4 },
-      { query: 'page=3&limit=10' }
-    );
-    assert.strictEqual(url, '/books/programming/4?page=3&limit=10');
-  });
-
-  it('generates router URL without params and with with query params', async () => {
-    const url = Router.url('/category', {
-      query: { page: 3, limit: 10 }
-    });
-    assert.strictEqual(url, '/category?page=3&limit=10');
-  });
-});
-
-describe('Support host', () => {
+describe('RouterOptions: host', () => {
   it('should support host match', async () => {
     const app = new Koa();
     const router = new Router({
@@ -4702,7 +4488,7 @@ describe('Support host', () => {
   });
 });
 
-describe('Less Common HTTP Methods', () => {
+describe('Additional HTTP methods', () => {
   it('should support PATCH method', async () => {
     const app = new Koa();
     const router = new Router();
@@ -4780,24 +4566,20 @@ describe('Less Common HTTP Methods', () => {
     assert.strictEqual(res.body.method, 'COPY');
   });
 
-  it('should support CONNECT method', async () => {
-    const app = new Koa();
-    const router = new Router({
-      methods: ['GET', 'CONNECT'] as const
+  it('dispatches CONNECT requests with path parameters', async () => {
+    const methods = ['GET', 'CONNECT'];
+    const router = new Router({ methods });
+    router.connect('/proxy/:host', (ctx) => {
+      ctx.body = ctx.params.host;
     });
 
-    router.connect('/proxy/:host', async (ctx) => {
-      ctx.body = {
-        host: ctx.params.host,
-        message: 'Connection established',
-        method: 'CONNECT'
-      };
-    });
-
-    app.use(router.routes());
-    app.use(router.allowedMethods());
-
-    assert.strictEqual(typeof router.connect, 'function');
+    const ctx = {
+      method: 'CONNECT',
+      path: '/proxy/example.com',
+      request: {}
+    } as Koa.Context;
+    await router.routes()(ctx, async () => {});
+    assert.strictEqual(ctx.body, 'example.com');
   });
 
   it('should support TRACE method', async () => {
@@ -4827,7 +4609,7 @@ describe('Less Common HTTP Methods', () => {
 });
 
 describe('RouterOptions: methods', () => {
-  it('should limit router to specified methods only', async () => {
+  it('returns 501 for unanswered methods outside the configured list', async () => {
     const app = new Koa();
     const router = new Router({
       methods: ['GET', 'POST', 'PATCH']
@@ -5010,8 +4792,37 @@ describe('RouterOptions: sensitive', () => {
   });
 });
 
-describe('RouterOptions: strict (comprehensive)', () => {
-  it('should require trailing slash when strict is true', async () => {
+describe('RouterOptions: strict', () => {
+  it('matches a path exactly as registered', async () => {
+    const app = new Koa();
+    const router = new Router({
+      strict: true
+    });
+    router.get('/info', (ctx) => {
+      ctx.body = 'hello';
+    });
+    const res = await request(
+      http.createServer(app.use(router.routes()).callback())
+    )
+      .get('/info')
+      .expect(200);
+    assert.strictEqual(res.text, 'hello');
+  });
+
+  it('rejects an extra trailing slash', async () => {
+    const app = new Koa();
+    const router = new Router({
+      strict: true
+    });
+    router.get('/info', (ctx) => {
+      ctx.body = 'hello';
+    });
+    await request(http.createServer(app.use(router.routes()).callback()))
+      .get('/info/')
+      .expect(404);
+  });
+
+  it('distinguishes /info from /info/', async () => {
     const app = new Koa();
     const router = new Router({
       strict: true
@@ -5031,7 +4842,7 @@ describe('RouterOptions: strict (comprehensive)', () => {
     await request(http.createServer(app.callback())).get('/info/').expect(404);
   });
 
-  it('should allow trailing slash when strict is false', async () => {
+  it('accepts either trailing slash form when strict is false', async () => {
     const app = new Koa();
     const router = new Router({ strict: false });
 
@@ -5122,404 +4933,402 @@ describe('RouterOptions: strict (comprehensive)', () => {
       .get('/v1/users/')
       .expect(404);
   });
+});
 
-  describe('middleware prefix matching', () => {
-    it('should not match middleware from other routers with same prefix in path', async () => {
-      const app = new Koa();
+describe('router.use() prefix boundaries', () => {
+  it('should not match middleware from other routers with same prefix in path', async () => {
+    const app = new Koa();
 
-      const accountsRouter = new Router({ prefix: '/accounts' });
-      accountsRouter.use(async (ctx, next) => {
-        ctx.state.isAccount = true;
-        return next();
-      });
-      accountsRouter.get('/', async (ctx) => {
-        ctx.body = { route: 'accounts', isAccount: ctx.state.isAccount };
-      });
-
-      const usersRouter = new Router({ prefix: '/users' });
-      usersRouter.get('/', async (ctx) => {
-        ctx.body = { route: 'users', isAccount: ctx.state.isAccount };
-      });
-      usersRouter.get('/:userId/accounts', async (ctx) => {
-        ctx.body = {
-          route: 'user-accounts',
-          isAccount: ctx.state.isAccount,
-          userId: ctx.params.userId
-        };
-      });
-
-      app.use(accountsRouter.routes());
-      app.use(usersRouter.routes());
-
-      const server = http.createServer(app.callback());
-
-      const accountsRes = await request(server).get('/accounts').expect(200);
-      assert.strictEqual(accountsRes.body.route, 'accounts');
-      assert.strictEqual(accountsRes.body.isAccount, true);
-
-      const usersRes = await request(server).get('/users').expect(200);
-      assert.strictEqual(usersRes.body.route, 'users');
-      assert.strictEqual(usersRes.body.isAccount, undefined);
-
-      const userAccountsRes = await request(server)
-        .get('/users/12345/accounts')
-        .expect(200);
-      assert.strictEqual(userAccountsRes.body.route, 'user-accounts');
-      assert.strictEqual(userAccountsRes.body.isAccount, undefined);
-      assert.strictEqual(userAccountsRes.body.userId, '12345');
+    const accountsRouter = new Router({ prefix: '/accounts' });
+    accountsRouter.use(async (ctx, next) => {
+      ctx.state.isAccount = true;
+      return next();
+    });
+    accountsRouter.get('/', async (ctx) => {
+      ctx.body = { route: 'accounts', isAccount: ctx.state.isAccount };
     });
 
-    it('should match middleware with explicit empty path', async () => {
-      const app = new Koa();
-
-      const accountsRouter = new Router({ prefix: '/accounts' });
-      accountsRouter.use('', async (ctx, next) => {
-        ctx.state.isAccount = true;
-        return next();
-      });
-      accountsRouter.get('/', async (ctx) => {
-        ctx.body = { isAccount: ctx.state.isAccount };
-      });
-      accountsRouter.get('/:id', async (ctx) => {
-        ctx.body = { isAccount: ctx.state.isAccount, id: ctx.params.id };
-      });
-
-      app.use(accountsRouter.routes());
-
-      const server = http.createServer(app.callback());
-
-      const res1 = await request(server).get('/accounts').expect(200);
-      assert.strictEqual(res1.body.isAccount, true);
-
-      const res2 = await request(server).get('/accounts/123').expect(200);
-      assert.strictEqual(res2.body.isAccount, true);
-      assert.strictEqual(res2.body.id, '123');
+    const usersRouter = new Router({ prefix: '/users' });
+    usersRouter.get('/', async (ctx) => {
+      ctx.body = { route: 'users', isAccount: ctx.state.isAccount };
+    });
+    usersRouter.get('/:userId/accounts', async (ctx) => {
+      ctx.body = {
+        route: 'user-accounts',
+        isAccount: ctx.state.isAccount,
+        userId: ctx.params.userId
+      };
     });
 
-    it('should match middleware with explicit "/" path only on root', async () => {
-      const app = new Koa();
+    app.use(accountsRouter.routes());
+    app.use(usersRouter.routes());
 
-      const accountsRouter = new Router({ prefix: '/accounts' });
-      accountsRouter.use('/', async (ctx, next) => {
-        ctx.state.isAccount = true;
-        return next();
-      });
-      accountsRouter.get('/', async (ctx) => {
-        ctx.body = { isAccount: ctx.state.isAccount };
-      });
-      accountsRouter.get('/:id', async (ctx) => {
-        ctx.body = { isAccount: ctx.state.isAccount, id: ctx.params.id };
-      });
+    const server = http.createServer(app.callback());
 
-      app.use(accountsRouter.routes());
+    const accountsRes = await request(server).get('/accounts').expect(200);
+    assert.strictEqual(accountsRes.body.route, 'accounts');
+    assert.strictEqual(accountsRes.body.isAccount, true);
 
-      const server = http.createServer(app.callback());
+    const usersRes = await request(server).get('/users').expect(200);
+    assert.strictEqual(usersRes.body.route, 'users');
+    assert.strictEqual(usersRes.body.isAccount, undefined);
 
-      const res1 = await request(server).get('/accounts').expect(200);
-      assert.strictEqual(res1.body.isAccount, true);
+    const userAccountsRes = await request(server)
+      .get('/users/12345/accounts')
+      .expect(200);
+    assert.strictEqual(userAccountsRes.body.route, 'user-accounts');
+    assert.strictEqual(userAccountsRes.body.isAccount, undefined);
+    assert.strictEqual(userAccountsRes.body.userId, '12345');
+  });
 
-      const res2 = await request(server).get('/accounts/123').expect(200);
-      assert.strictEqual(res2.body.isAccount, undefined);
-      assert.strictEqual(res2.body.id, '123');
+  it('should match middleware with explicit empty path', async () => {
+    const app = new Koa();
+
+    const accountsRouter = new Router({ prefix: '/accounts' });
+    accountsRouter.use('', async (ctx, next) => {
+      ctx.state.isAccount = true;
+      return next();
+    });
+    accountsRouter.get('/', async (ctx) => {
+      ctx.body = { isAccount: ctx.state.isAccount };
+    });
+    accountsRouter.get('/:id', async (ctx) => {
+      ctx.body = { isAccount: ctx.state.isAccount, id: ctx.params.id };
     });
 
-    it('should work correctly with nested subrouters', async () => {
+    app.use(accountsRouter.routes());
+
+    const server = http.createServer(app.callback());
+
+    const res1 = await request(server).get('/accounts').expect(200);
+    assert.strictEqual(res1.body.isAccount, true);
+
+    const res2 = await request(server).get('/accounts/123').expect(200);
+    assert.strictEqual(res2.body.isAccount, true);
+    assert.strictEqual(res2.body.id, '123');
+  });
+
+  it('should match middleware with explicit "/" path only on root', async () => {
+    const app = new Koa();
+
+    const accountsRouter = new Router({ prefix: '/accounts' });
+    accountsRouter.use('/', async (ctx, next) => {
+      ctx.state.isAccount = true;
+      return next();
+    });
+    accountsRouter.get('/', async (ctx) => {
+      ctx.body = { isAccount: ctx.state.isAccount };
+    });
+    accountsRouter.get('/:id', async (ctx) => {
+      ctx.body = { isAccount: ctx.state.isAccount, id: ctx.params.id };
+    });
+
+    app.use(accountsRouter.routes());
+
+    const server = http.createServer(app.callback());
+
+    const res1 = await request(server).get('/accounts').expect(200);
+    assert.strictEqual(res1.body.isAccount, true);
+
+    const res2 = await request(server).get('/accounts/123').expect(200);
+    assert.strictEqual(res2.body.isAccount, undefined);
+    assert.strictEqual(res2.body.id, '123');
+  });
+
+  it('should work correctly with nested subrouters', async () => {
+    const app = new Koa();
+
+    const accountsRouter = new Router({ prefix: '/accounts' });
+    accountsRouter.use(async (ctx, next) => {
+      ctx.state.isAccount = true;
+      return next();
+    });
+    accountsRouter.get('/', async (ctx) => {
+      ctx.body = { route: 'accounts', isAccount: ctx.state.isAccount };
+    });
+
+    const usersRouter = new Router({ prefix: '/users' });
+    usersRouter.get('/:userId/accounts', async (ctx) => {
+      ctx.body = {
+        route: 'user-accounts',
+        isAccount: ctx.state.isAccount,
+        userId: ctx.params.userId
+      };
+    });
+
+    const apiRouter = new Router({ prefix: '/api' });
+    apiRouter.use(accountsRouter.routes());
+    apiRouter.use(usersRouter.routes());
+
+    app.use(apiRouter.routes());
+
+    const server = http.createServer(app.callback());
+
+    const accountsRes = await request(server).get('/api/accounts').expect(200);
+    assert.strictEqual(accountsRes.body.route, 'accounts');
+    assert.strictEqual(accountsRes.body.isAccount, true);
+
+    const userAccountsRes = await request(server)
+      .get('/api/users/12345/accounts')
+      .expect(200);
+    assert.strictEqual(userAccountsRes.body.route, 'user-accounts');
+    assert.strictEqual(userAccountsRes.body.isAccount, undefined);
+  });
+});
+
+describe('404 handling', () => {
+  describe('ctx.routeMatched', () => {
+    it('routeMatched is true when a named route matches', async () => {
       const app = new Koa();
+      const router = new Router();
+      let capturedRouteMatched: boolean | undefined;
 
-      const accountsRouter = new Router({ prefix: '/accounts' });
-      accountsRouter.use(async (ctx, next) => {
-        ctx.state.isAccount = true;
-        return next();
-      });
-      accountsRouter.get('/', async (ctx) => {
-        ctx.body = { route: 'accounts', isAccount: ctx.state.isAccount };
+      router.get('/users', (ctx) => {
+        capturedRouteMatched = ctx.routeMatched;
+        ctx.body = 'Users';
       });
 
-      const usersRouter = new Router({ prefix: '/users' });
-      usersRouter.get('/:userId/accounts', async (ctx) => {
-        ctx.body = {
-          route: 'user-accounts',
-          isAccount: ctx.state.isAccount,
-          userId: ctx.params.userId
-        };
+      app.use(router.routes());
+      const server = http.createServer(app.callback());
+
+      await request(server).get('/users').expect(200).expect('Users');
+      assert.strictEqual(capturedRouteMatched, true);
+    });
+
+    it('routeMatched is false in app middleware when no route matches', async () => {
+      const app = new Koa();
+      const router = new Router();
+      let capturedRouteMatched: boolean | undefined;
+
+      router.get('/users', (ctx) => {
+        ctx.body = 'Users';
       });
 
-      const apiRouter = new Router({ prefix: '/api' });
-      apiRouter.use(accountsRouter.routes());
-      apiRouter.use(usersRouter.routes());
-
-      app.use(apiRouter.routes());
+      app.use(router.routes());
+      app.use((ctx) => {
+        capturedRouteMatched = ctx.routeMatched;
+        if (!ctx.routeMatched) {
+          ctx.status = 404;
+          ctx.body = 'Not Found';
+        }
+      });
 
       const server = http.createServer(app.callback());
 
-      const accountsRes = await request(server)
-        .get('/api/accounts')
-        .expect(200);
-      assert.strictEqual(accountsRes.body.route, 'accounts');
-      assert.strictEqual(accountsRes.body.isAccount, true);
+      await request(server).get('/unknown').expect(404).expect('Not Found');
+      assert.strictEqual(capturedRouteMatched, false);
+    });
 
-      const userAccountsRes = await request(server)
-        .get('/api/users/12345/accounts')
-        .expect(200);
-      assert.strictEqual(userAccountsRes.body.route, 'user-accounts');
-      assert.strictEqual(userAccountsRes.body.isAccount, undefined);
+    it('routeMatched is true in app middleware when a route matches', async () => {
+      const app = new Koa();
+      const router = new Router();
+      let capturedRouteMatched: boolean | undefined;
+
+      router.get('/users', async (ctx, next) => {
+        ctx.body = 'Users';
+        await next();
+      });
+
+      app.use(router.routes());
+      app.use((ctx) => {
+        capturedRouteMatched = ctx.routeMatched;
+      });
+
+      const server = http.createServer(app.callback());
+
+      await request(server).get('/users').expect(200).expect('Users');
+      assert.strictEqual(capturedRouteMatched, true);
     });
   });
 
-  describe('Not Found Handling', () => {
-    describe('ctx.routeMatched property', () => {
-      it('routeMatched is true when a named route matches', async () => {
-        const app = new Koa();
-        const router = new Router();
-        let capturedRouteMatched: boolean | undefined;
+  describe('catch-all routes with !ctx.body', () => {
+    it('catch-all runs for unmatched routes and not for matched ones', async () => {
+      const app = new Koa();
+      const router = new Router();
 
-        router.get('/users', (ctx) => {
-          capturedRouteMatched = ctx.routeMatched;
-          ctx.body = 'Users';
-        });
-
-        app.use(router.routes());
-        const server = http.createServer(app.callback());
-
-        await request(server).get('/users').expect(200).expect('Users');
-        assert.strictEqual(capturedRouteMatched, true);
+      router.get('/users', (ctx) => {
+        ctx.status = 200;
+        ctx.body = 'Users';
+      });
+      router.get('/posts', (ctx) => {
+        ctx.status = 200;
+        ctx.body = 'Posts';
       });
 
-      it('routeMatched is false in app middleware when no route matches', async () => {
-        const app = new Koa();
-        const router = new Router();
-        let capturedRouteMatched: boolean | undefined;
-
-        router.get('/users', (ctx) => {
-          ctx.body = 'Users';
-        });
-
-        app.use(router.routes());
-        app.use((ctx) => {
-          capturedRouteMatched = ctx.routeMatched;
-          if (!ctx.routeMatched) {
-            ctx.status = 404;
-            ctx.body = 'Not Found';
-          }
-        });
-
-        const server = http.createServer(app.callback());
-
-        await request(server).get('/unknown').expect(404).expect('Not Found');
-        assert.strictEqual(capturedRouteMatched, false);
+      router.all('{/*rest}', (ctx) => {
+        if (!ctx.body) {
+          ctx.status = 404;
+          ctx.body = 'Not Found';
+        }
       });
 
-      it('routeMatched is true in app middleware when a route matches', async () => {
-        const app = new Koa();
-        const router = new Router();
-        let capturedRouteMatched: boolean | undefined;
+      app.use(router.routes());
+      const server = http.createServer(app.callback());
 
-        router.get('/users', async (ctx, next) => {
-          ctx.body = 'Users';
-          await next();
-        });
+      await request(server).get('/users').expect(200).expect('Users');
+      await request(server).get('/posts').expect(200).expect('Posts');
+      await request(server).get('/unknown').expect(404).expect('Not Found');
+    });
+  });
 
-        app.use(router.routes());
-        app.use((ctx) => {
-          capturedRouteMatched = ctx.routeMatched;
-        });
+  describe('router.on() with the not-found event', () => {
+    it('runs the not-found handler when no route matches', async () => {
+      const app = new Koa();
+      const router = new Router();
 
-        const server = http.createServer(app.callback());
-
-        await request(server).get('/users').expect(200).expect('Users');
-        assert.strictEqual(capturedRouteMatched, true);
+      router.get('/users', (ctx) => {
+        ctx.body = 'Users';
       });
+
+      router.on('not-found', (ctx) => {
+        ctx.status = 404;
+        ctx.body = 'Not Found';
+      });
+
+      app.use(router.routes());
+      const server = http.createServer(app.callback());
+
+      await request(server).get('/users').expect(200).expect('Users');
+      await request(server).get('/unknown').expect(404).expect('Not Found');
     });
 
-    describe('catch-all routes with !ctx.body', () => {
-      it('catch-all runs for unmatched routes and not for matched ones', async () => {
-        const app = new Koa();
-        const router = new Router();
+    it('notfound handler does not run when a route matches', async () => {
+      const app = new Koa();
+      const router = new Router();
+      let notFoundCalled = false;
 
-        router.get('/users', (ctx) => {
-          ctx.status = 200;
-          ctx.body = 'Users';
-        });
-        router.get('/posts', (ctx) => {
-          ctx.status = 200;
-          ctx.body = 'Posts';
-        });
-
-        router.all('{/*rest}', (ctx) => {
-          if (!ctx.body) {
-            ctx.status = 404;
-            ctx.body = 'Not Found';
-          }
-        });
-
-        app.use(router.routes());
-        const server = http.createServer(app.callback());
-
-        await request(server).get('/users').expect(200).expect('Users');
-        await request(server).get('/posts').expect(200).expect('Posts');
-        await request(server).get('/unknown').expect(404).expect('Not Found');
+      router.get('/users', (ctx) => {
+        ctx.body = 'Users';
       });
+
+      router.on('not-found', (ctx) => {
+        notFoundCalled = true;
+        ctx.status = 404;
+        ctx.body = 'Not Found';
+      });
+
+      app.use(router.routes());
+      const server = http.createServer(app.callback());
+
+      await request(server).get('/users').expect(200).expect('Users');
+      assert.strictEqual(notFoundCalled, false);
     });
 
-    describe('not-found event (experimental)', () => {
-      it('notfound handler runs when no route matches', async () => {
-        const app = new Koa();
-        const router = new Router();
+    it('multiple notfound handlers compose in registration order', async () => {
+      const app = new Koa();
+      const router = new Router();
+      const order: number[] = [];
 
-        router.get('/users', (ctx) => {
-          ctx.body = 'Users';
-        });
+      router.get('/users', (ctx) => {
+        ctx.body = 'Users';
+      });
 
-        router.on('not-found', (ctx) => {
+      router.on('not-found', async (_ctx, next) => {
+        order.push(1);
+        await next();
+        order.push(4);
+      });
+
+      router.on('not-found', async (_ctx, next) => {
+        order.push(2);
+        await next();
+        order.push(3);
+      });
+
+      router.on('not-found', (ctx) => {
+        ctx.status = 404;
+        ctx.body = 'Not Found';
+      });
+
+      app.use(router.routes());
+      const server = http.createServer(app.callback());
+
+      await request(server).get('/unknown').expect(404).expect('Not Found');
+      assert.deepStrictEqual(order, [1, 2, 3, 4]);
+    });
+
+    it('notfound handler can call next() to pass control downstream', async () => {
+      const app = new Koa();
+      const router = new Router();
+
+      router.on('not-found', async (_ctx, next) => {
+        await next();
+      });
+
+      app.use(router.routes());
+      app.use((ctx) => {
+        ctx.status = 404;
+        ctx.body = 'Downstream Not Found';
+      });
+
+      const server = http.createServer(app.callback());
+
+      await request(server)
+        .get('/unknown')
+        .expect(404)
+        .expect('Downstream Not Found');
+    });
+
+    it('router.on() returns the router for chaining', () => {
+      const router = new Router();
+      const result = router.on('not-found', (ctx) => {
+        ctx.status = 404;
+      });
+      assert.strictEqual(result, router);
+    });
+
+    it('should work with RouterEvents.NotFound constant', async () => {
+      const app = new Koa();
+      const router = new Router();
+
+      router.get('/users', (ctx) => {
+        ctx.body = 'Users';
+      });
+
+      router.on(RouterEvents.NotFound, (ctx) => {
+        ctx.status = 404;
+        ctx.body = 'Not Found via constant';
+      });
+
+      app.use(router.routes());
+      const server = http.createServer(app.callback());
+
+      await request(server).get('/users').expect(200).expect('Users');
+      await request(server)
+        .get('/unknown')
+        .expect(404)
+        .expect('Not Found via constant');
+    });
+
+    it('should work with selector function (events) => events.NotFound', async () => {
+      const app = new Koa();
+      const router = new Router();
+
+      router.get('/users', (ctx) => {
+        ctx.body = 'Users';
+      });
+
+      router.on(
+        (events) => events.NotFound,
+        (ctx) => {
           ctx.status = 404;
-          ctx.body = 'Not Found';
-        });
+          ctx.body = 'Not Found via selector';
+        }
+      );
 
-        app.use(router.routes());
-        const server = http.createServer(app.callback());
+      app.use(router.routes());
+      const server = http.createServer(app.callback());
 
-        await request(server).get('/users').expect(200).expect('Users');
-        await request(server).get('/unknown').expect(404).expect('Not Found');
-      });
-
-      it('notfound handler does not run when a route matches', async () => {
-        const app = new Koa();
-        const router = new Router();
-        let notFoundCalled = false;
-
-        router.get('/users', (ctx) => {
-          ctx.body = 'Users';
-        });
-
-        router.on('not-found', (ctx) => {
-          notFoundCalled = true;
-          ctx.status = 404;
-          ctx.body = 'Not Found';
-        });
-
-        app.use(router.routes());
-        const server = http.createServer(app.callback());
-
-        await request(server).get('/users').expect(200).expect('Users');
-        assert.strictEqual(notFoundCalled, false);
-      });
-
-      it('multiple notfound handlers compose in registration order', async () => {
-        const app = new Koa();
-        const router = new Router();
-        const order: number[] = [];
-
-        router.get('/users', (ctx) => {
-          ctx.body = 'Users';
-        });
-
-        router.on('not-found', async (_ctx, next) => {
-          order.push(1);
-          await next();
-          order.push(4);
-        });
-
-        router.on('not-found', async (_ctx, next) => {
-          order.push(2);
-          await next();
-          order.push(3);
-        });
-
-        router.on('not-found', (ctx) => {
-          ctx.status = 404;
-          ctx.body = 'Not Found';
-        });
-
-        app.use(router.routes());
-        const server = http.createServer(app.callback());
-
-        await request(server).get('/unknown').expect(404).expect('Not Found');
-        assert.deepStrictEqual(order, [1, 2, 3, 4]);
-      });
-
-      it('notfound handler can call next() to pass control downstream', async () => {
-        const app = new Koa();
-        const router = new Router();
-
-        router.on('not-found', async (_ctx, next) => {
-          await next();
-        });
-
-        app.use(router.routes());
-        app.use((ctx) => {
-          ctx.status = 404;
-          ctx.body = 'Downstream Not Found';
-        });
-
-        const server = http.createServer(app.callback());
-
-        await request(server)
-          .get('/unknown')
-          .expect(404)
-          .expect('Downstream Not Found');
-      });
-
-      it('router.on() returns the router for chaining', () => {
-        const router = new Router();
-        const result = router.on('not-found', (ctx) => {
-          ctx.status = 404;
-        });
-        assert.strictEqual(result, router);
-      });
-
-      it('should work with RouterEvents.NotFound constant', async () => {
-        const app = new Koa();
-        const router = new Router();
-
-        router.get('/users', (ctx) => {
-          ctx.body = 'Users';
-        });
-
-        router.on(RouterEvents.NotFound, (ctx) => {
-          ctx.status = 404;
-          ctx.body = 'Not Found via constant';
-        });
-
-        app.use(router.routes());
-        const server = http.createServer(app.callback());
-
-        await request(server).get('/users').expect(200).expect('Users');
-        await request(server)
-          .get('/unknown')
-          .expect(404)
-          .expect('Not Found via constant');
-      });
-
-      it('should work with selector function (events) => events.NotFound', async () => {
-        const app = new Koa();
-        const router = new Router();
-
-        router.get('/users', (ctx) => {
-          ctx.body = 'Users';
-        });
-
-        router.on(
-          (events) => events.NotFound,
-          (ctx) => {
-            ctx.status = 404;
-            ctx.body = 'Not Found via selector';
-          }
-        );
-
-        app.use(router.routes());
-        const server = http.createServer(app.callback());
-
-        await request(server).get('/users').expect(200).expect('Users');
-        await request(server)
-          .get('/unknown')
-          .expect(404)
-          .expect('Not Found via selector');
-      });
+      await request(server).get('/users').expect(200).expect('Users');
+      await request(server)
+        .get('/unknown')
+        .expect(404)
+        .expect('Not Found via selector');
     });
   });
 });
 
-describe('guards are not skipped', () => {
+describe('router.use() guards', () => {
   const denied = 401;
 
   function guard(calls: { count: number }): RouterMiddleware {

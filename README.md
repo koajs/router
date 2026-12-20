@@ -1,16 +1,49 @@
 # [@koa/router](https://github.com/koajs/router)
 
-> Modern TypeScript Router middleware for [Koa](https://github.com/koajs/koa). Maintained by [Forward Email][forward-email] and [Lad][].
+Route [Koa](https://github.com/koajs/koa) requests by HTTP method and path.
 
 [![build status](https://github.com/koajs/router/actions/workflows/ci.yml/badge.svg)](https://github.com/koajs/router/actions/workflows/ci.yml)
 [![license](https://img.shields.io/github/license/koajs/router.svg)](LICENSE)
 
+[Upgrading?](#from-v15-to-v16)
+
+## Installation
+
+```sh
+npm install koa @koa/router
+```
+
+## Quick Start
+
+Save as `app.mjs` and run `node app.mjs`.
+
+```javascript
+import Koa from 'koa';
+import Router from '@koa/router';
+
+const app = new Koa();
+const router = new Router();
+
+router.get('/users/:id', (ctx) => {
+  ctx.body = ctx.params;
+});
+
+app.use(router.routes());
+app.use(router.allowedMethods());
+app.listen(3000);
+```
+
+```sh
+curl http://localhost:3000/users/42
+# {"id":"42"}
+```
+
 ## Table of Contents
 
-- [Features](#features)
 - [Installation](#installation)
-- [TypeScript Support](#typescript-support)
 - [Quick Start](#quick-start)
+- [Features](#features)
+- [TypeScript Support](#typescript-support)
 - [API Documentation](#api-documentation)
 - [Advanced Features](#advanced-features)
 - [Best Practices](#best-practices)
@@ -20,12 +53,11 @@
 - [Migration Guides](#migration-guides)
 - [Contributing](#contributing)
 - [License](#license)
-- [Contributors](#contributors)
 
 ## Features
 
 - ✅ **Full TypeScript Support** - Written in TypeScript with comprehensive type definitions
-- ✅ **Express-Style Routing** - Familiar `app.get`, `app.post`, `app.put`, etc.
+- ✅ **Express-Style Routing** - Familiar `router.get`, `router.post`, `router.put`, etc.
 - ✅ **Named URL Parameters** - Extract parameters from URLs
 - ✅ **Named Routes** - Generate URLs from route names
 - ✅ **Host Matching** - Match routes based on hostname
@@ -40,20 +72,9 @@
 - ✅ **Async/Await** - Full promise-based middleware support
 - ✅ **Clean ctx.params** - Only URL parameters you define are present in `ctx.params`; no internal routing keys leak out
 
-## Installation
-
-```bash
-npm install @koa/router
-```
-
-**Requirements:**
-
-- Node.js >= 22 (tested on v22, v24, v26)
-- Koa >= 2.0.0
-
 ## TypeScript Support
 
-@koa/router is written in TypeScript and includes comprehensive type definitions out of the box. No need for `@types/*` packages!
+`@koa/router` includes its own types. Koa's types come from `@types/koa`.
 
 ### Basic Usage
 
@@ -153,30 +174,6 @@ type MyParamMiddleware = RouterParameterMiddleware<AppState, AppContext>;
 ```
 
 Route handlers receive `ctx.params` and `ctx.request.params`. A `not-found` handler can run before either exists. Use `RouterEventHandler` for a separately declared event handler.
-
-## Quick Start
-
-```javascript
-import Koa from 'koa';
-import Router from '@koa/router';
-
-const app = new Koa();
-const router = new Router();
-
-// Define routes
-router.get('/', (ctx, next) => {
-  ctx.body = 'Hello World!';
-});
-
-router.get('/users/:id', (ctx, next) => {
-  ctx.body = { id: ctx.params.id };
-});
-
-// Apply router middleware
-app.use(router.routes()).use(router.allowedMethods());
-
-app.listen(3000);
-```
 
 ## API Documentation
 
@@ -284,22 +281,11 @@ router.get('user', '/users/:id', (ctx) => {
   ctx.body = { id: ctx.params.id };
 });
 
-// Generate URL
 router.url('user', 3);
 // => "/users/3"
-
-router.url('user', { id: 3 });
-// => "/users/3"
-
-// With query parameters
-router.url('user', { id: 3 }, { query: { limit: 10 } });
-// => "/users/3?limit=10"
-
-// In middleware
-router.use((ctx, next) => {
-  ctx.redirect(ctx.router.url('user', 1));
-});
 ```
+
+See [`router.url()`](#routerurl) for named parameters and query strings.
 
 ### Multiple Middleware
 
@@ -430,7 +416,7 @@ router.get('/user{/:id}', (ctx) => {
 **Wildcard parameters:**
 
 ```javascript
-router.get('/files/{/*path}', (ctx) => {
+router.get('/files/*path', (ctx) => {
   // Matches /files/a/b/c.txt
   ctx.body = { path: ctx.params.path }; // => a/b/c.txt
 });
@@ -438,13 +424,14 @@ router.get('/files/{/*path}', (ctx) => {
 
 **Note:** Custom regex patterns in parameters (`:param(regex)`) are **no longer supported** in v14+ due to path-to-regexp v8. Use validation in handlers or middleware instead.
 
-**Helper for parameter validation (v14+)** <small>(Added on v15.2)</small>
+**Parameter validation helper (v15.2+)**
 
 If you want to keep regex-style validation, register a param middleware instead:
 
 ```javascript
 import Router, { createParameterValidationMiddleware } from '@koa/router';
 
+const router = new Router();
 const uuid =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -456,16 +443,7 @@ router.param('id', validateId).get('/role/:id', middleware);
 Or validate inline on a specific route:
 
 ```javascript
-import Router, { createParameterValidationMiddleware } from '@koa/router';
-
-const uuid =
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-
-router.get(
-  '/role/:id',
-  createParameterValidationMiddleware('id', uuid),
-  middleware
-);
+router.get('/role/:id', validateId, middleware);
 ```
 
 ### router.routes()
@@ -525,7 +503,7 @@ const router = new Router();
 router.get('/', handler); // Responds to /
 
 router.prefix('/api');
-router.get('/', handler); // Now responds to /api
+// The existing route now responds to /api
 ```
 
 ### router.allowedMethods()
@@ -565,7 +543,7 @@ app.use(
 Redirect `source` to `destination` URL with optional status code.
 
 ```javascript
-router.redirect('/login', 'sign-in', 301);
+router.redirect('/login', '/sign-in', 301);
 router.redirect('/old-path', '/new-path');
 
 // Redirect to named route
@@ -646,9 +624,9 @@ router.get('/users/:user', (ctx) => {
   ctx.body = ctx.state.user;
 });
 
-router.get('/users/:user/friends', (ctx) => {
+router.get('/users/:user/friends', async (ctx) => {
   // ctx.state.user is available here too
-  return ctx.state.user.getFriends();
+  ctx.body = await ctx.state.user.getFriends();
 });
 ```
 
@@ -667,9 +645,9 @@ router
     // ctx.state.user is already loaded
     ctx.body = ctx.state.user;
   })
-  .get('/users/:user/friends', (ctx) => {
+  .get('/users/:user/friends', async (ctx) => {
     // ctx.state.user is available here too
-    return ctx.state.user.getFriends();
+    ctx.body = await ctx.state.user.getFriends();
   });
 ```
 
@@ -691,10 +669,10 @@ router
 Generate URL from path pattern and parameters (static method).
 
 ```javascript
-const url = Router.url('/users/:id', { id: 1 });
+Router.url('/users/:id', { id: 1 });
 // => "/users/1"
 
-const url = Router.url('/users/:id', { id: 1, name: 'John' });
+Router.url('/users/:id', { id: 1, name: 'John' });
 // => "/users/1"
 ```
 
@@ -788,7 +766,7 @@ Use RegExp for flexible path matching:
 
 ```javascript
 router.get(/^\/users\/(\d+)$/, (ctx) => {
-  const id = ctx.params[0]; // First capture group
+  const id = ctx.captures[0]; // First capture group
   ctx.body = { id };
 });
 ```
@@ -853,7 +831,7 @@ router.get('/post/:id', handler);
 ### Catch-All Routes
 
 Create a catch-all route that runs when no specific route handler has set a response.
-Check `!ctx.body` to determine whether a previous handler already responded:
+Check for a missing body to preserve responses such as `false`, `0`, or `''`.
 
 ```javascript
 router.get('/users', handler1);
@@ -861,7 +839,7 @@ router.get('/posts', handler2);
 
 // Catch-all for unmatched routes
 router.all('{/*rest}', (ctx) => {
-  if (!ctx.body) {
+  if (ctx.status === 404 && ctx.body == null) {
     ctx.status = 404;
     ctx.body = { error: 'Not Found' };
   }
@@ -871,9 +849,6 @@ router.all('{/*rest}', (ctx) => {
 > **Note:** `ctx.matched.length === 0` will never be true inside a catch-all handler.
 > The router populates `ctx.matched` **before** the handler body runs, so the catch-all
 > layer (`{/*rest}`) is already included in the array by the time your code executes.
->
-> **Recommended:** Use `!ctx.body` as shown above — it is the simplest and most reliable
-> condition inside a catch-all route.
 >
 > **Workaround:** If you specifically need `ctx.matched`-based logic inside a catch-all,
 > filter out the catch-all layer first and check the remaining array:
@@ -946,23 +921,7 @@ app.use((ctx) => {
 
 > **Note:** This API is experimental and may change in future versions.
 
-Use `router.on()` for a clean, dedicated 404 handler that runs only when no route
-matched — without needing a catch-all route. Three equivalent forms are supported:
-
-```javascript
-import { RouterEvents } from '@koa/router';
-
-// Named constant (recommended — autocomplete + refactor safe)
-router.on(RouterEvents.NotFound, handler);
-
-// Selector function (fluent style)
-router.on((events) => events.NotFound, handler);
-
-// Raw string (still accepted)
-router.on('not-found', handler);
-```
-
-Full example:
+Use [`router.on()`](#routeron-experimental) to handle unmatched requests.
 
 ```javascript
 import { RouterEvents } from '@koa/router';
@@ -1184,15 +1143,12 @@ Each recipe file contains complete, runnable TypeScript code that you can copy a
 
 **Benchmarks:**
 
-Install `wrk` to run the HTTP benchmarks. The [benchmark configuration](tests/bench/index.json)
-sets the workloads and the `wrk` options.
+[Tinybench](https://github.com/tinylibs/tinybench) uses the [benchmark configuration](tests/bench/index.json).
 
 ```bash
-# Run benchmarks
-npm run benchmark
-
-# Run all benchmark scenarios
-npm run benchmark:all
+npm run bench        # HTTP requests per second
+npm run bench:all    # All HTTP workloads, with and without middleware
+npm run bench:match  # router.match() operations per second
 ```
 
 ## Testing
@@ -1203,7 +1159,8 @@ npm run benchmark:all
 # Run all tests (core + recipes)
 npm run test:all
 
-# Run core tests only
+# Run core tests only (the export tests require a build)
+npm run build
 npm run test:core
 
 # Run recipe tests only
@@ -1349,48 +1306,15 @@ npm ci
 
 # Validate the project
 npm run validate
-
-# Run tests
-npm run test:all
-
-# Run tests with coverage
-npm run test:coverage
-
-# Format code
-npm run format
-
-# Check formatting
-npm run format:check
-
-# Lint code
-npm run lint
-
-# Build TypeScript
-npm run build
-
-# Type check
-npm run ts:check
 ```
+
+See [Testing](#testing) for individual checks.
 
 ### Releasing
 
 See the [release instructions](.github/RELEASING.md) for version previews,
 release PRs, npm publishing and recovery.
 
-## Contributors
-
-| Name             |
-| ---------------- |
-| **Alex Mingoia** |
-| **@koajs**       |
-| **Imed Jaberi**  |
-
 ## License
 
 [MIT](LICENSE) © Koa.js
-
----
-
-[forward-email]: https://forwardemail.net
-[lad]: https://lad.js.org
-[npm]: https://www.npmjs.com
