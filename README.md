@@ -2,10 +2,17 @@
 
 Route [Koa](https://github.com/koajs/koa) requests by HTTP method and path.
 
-[![build status](https://github.com/koajs/router/actions/workflows/ci.yml/badge.svg)](https://github.com/koajs/router/actions/workflows/ci.yml)
-[![license](https://img.shields.io/github/license/koajs/router.svg)](LICENSE)
+[![Koa discussions][discussions-image]][discussions-url]
+[![npm version][npm-image]][npm-url]
+[![build status][github-action-image]][github-action-url]
+[![Test coverage][codecov-image]][codecov-url]
+[![License][license-image]](LICENSE)
+[![Monthly downloads][downloads-image]][npm-url]
+[![OpenCollective Backers][backers-image]](https://github.com/koajs/koa#backers)
+[![OpenCollective Sponsors][sponsors-image]](https://github.com/koajs/koa#sponsors)
+[![PRs welcome][pr-welcoming-image]][pr-welcoming-url]
 
-[Upgrading?](#from-v15-to-v16)
+> Upgrading from an older version, [read more](#from-v15-to-v16)
 
 ## Installation
 
@@ -1318,3 +1325,18 @@ release PRs, npm publishing and recovery.
 ## License
 
 [MIT](LICENSE) © Koa.js
+
+[discussions-image]: https://img.shields.io/github/discussions/koajs/koa?style=flat-square
+[discussions-url]: https://github.com/koajs/koa/discussions
+[npm-image]: https://img.shields.io/npm/v/@koa/router.svg?style=flat-square
+[npm-url]: https://www.npmjs.com/package/@koa/router
+[github-action-image]: https://github.com/koajs/router/actions/workflows/ci.yml/badge.svg
+[github-action-url]: https://github.com/koajs/router/actions/workflows/ci.yml
+[codecov-image]: https://img.shields.io/codecov/c/github/koajs/router.svg?style=flat-square
+[codecov-url]: https://app.codecov.io/gh/koajs/router
+[license-image]: https://img.shields.io/npm/l/@koa/router.svg?style=flat-square
+[downloads-image]: https://img.shields.io/npm/dm/@koa/router.svg?style=flat-square
+[backers-image]: https://opencollective.com/koajs/backers/badge.svg?style=flat-square
+[sponsors-image]: https://opencollective.com/koajs/sponsors/badge.svg?style=flat-square
+[pr-welcoming-image]: https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square
+[pr-welcoming-url]: https://github.com/koajs/router/pull/new

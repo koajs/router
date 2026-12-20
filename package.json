@@ -119,7 +119,7 @@
     "test": "node --require ts-node/register/transpile-only --test tests/unit/*.test.ts recipes/*/*.test.ts",
     "pretest:all": "npm run lint && npm run build",
     "test:all": "node --require ts-node/register/transpile-only --test \"tests/unit/*.test.ts\" \"recipes/**/*.test.ts\"",
-    "test:coverage": "c8 --all --exclude .oxlintrc.json --exclude tsup.config.ts --exclude src/types.ts --exclude \"tests/**\" --exclude \"dist/**\" --exclude \"recipes/**\" --exclude-after-remap npm run test:all",
+    "test:coverage": "c8 --all --include \"src/**\" --exclude src/types.ts --exclude-after-remap --reporter=text --reporter=lcovonly npm run test:all",
     "ts:check": "tsc",
     "ts:check:test": "npm run ts:check",
     "prebuild": "rimraf dist",
