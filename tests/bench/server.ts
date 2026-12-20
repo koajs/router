@@ -1,33 +1,25 @@
-/**
- * Benchmark server
- *
- * Creates a Koa server with routes for benchmarking.
- * Configured via environment variables:
- * - FACTOR: Number of routes to create (default: 10)
- * - USE_MIDDLEWARE: Whether to use middleware (default: false)
- * - PORT: Server port (default: 3000)
- */
-
-import process from 'node:process';
+import assert from 'node:assert/strict';
+import { parentPort, workerData } from 'node:worker_threads';
 import Koa from 'koa';
+import type { RouterMiddleware } from '../../src';
 
-import Router, { RouterContext, RouterMiddleware } from '../../src';
+const { factor, useMiddleware }: { factor: number; useMiddleware: boolean } =
+  workerData;
+const { Router }: typeof import('../../src') = require(
+  process.env.BENCH_ROUTER ?? '../../src'
+);
 
 const app = new Koa();
 const router = new Router();
+const grandchild = new Router();
 
-const ok: RouterMiddleware = (ctx: RouterContext): void => {
+const ok: RouterMiddleware = (ctx) => {
   ctx.status = 200;
 };
 
 const passthrough: RouterMiddleware = (_ctx, next) => next();
 
-const n = Number.parseInt(process.env.FACTOR || '10', 10);
-const useMiddleware = process.env.USE_MIDDLEWARE === 'true';
-
-router.get('/_health', ok);
-
-for (let i = n; i > 0; i--) {
+for (let i = factor; i > 0; i--) {
   if (useMiddleware) router.use(passthrough);
   router.get(`/${i}/one`, ok);
   router.get(`/${i}/one/two`, ok);
@@ -37,16 +29,16 @@ for (let i = n; i > 0; i--) {
   router.get(`/${i}/one/two/:three/:four/five/six`, ok);
 }
 
-const grandchild = new Router();
-
 if (useMiddleware) grandchild.use(passthrough);
 grandchild.get('/', ok);
-grandchild.get('/:id', ok);
+grandchild.get('/:id', (ctx) => {
+  ctx.body = ctx.params.id;
+});
 grandchild.get('/:id/seven', ok);
 grandchild.get('/:id/seven', ok);
 grandchild.get('/:id/seven/eight', ok);
 
-for (let i = n; i > 0; i--) {
+for (let i = factor; i > 0; i--) {
   const child = new Router();
   if (useMiddleware) child.use(passthrough);
   child.get(`/:${''.padStart(i, 'a')}`, ok);
@@ -54,13 +46,13 @@ for (let i = n; i > 0; i--) {
   router.use(`/${i}/child`, child.routes(), child.allowedMethods());
 }
 
-if (process.env.DEBUG) {
-  console.log('Router debug info:', router);
+function startServer() {
+  app.use(router.routes());
+  const server = app.listen(0, '127.0.0.1', () => {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    parentPort?.postMessage(address.port);
+  });
 }
 
-app.use(router.routes());
-
-process.stdout.write(`mw: ${useMiddleware} factor: ${n} requests/sec`);
-
-const port = Number.parseInt(process.env.PORT || '3000', 10);
-app.listen(port);
+startServer();
