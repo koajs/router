@@ -197,7 +197,7 @@ Create a new router instance.
 | `prefix`    | `string`                       | Prefix all routes with this path                                                                                                                                               |
 | `exclusive` | `boolean \| 'specificity'`     | `true`: only run the last-registered matching route. `'specificity'`: only run the route with the fewest path parameters (OpenAPI-compliant). Omit to run all matching routes. |
 | `host`      | `string \| string[] \| RegExp` | Match routes only for this hostname(s)                                                                                                                                         |
-| `methods`   | `readonly string[]`            | Methods recognized by `allowedMethods()`                                                                                                                                       |
+| `methods`   | `readonly string[]`            | Methods recognized by `allowedMethods()`. Defaults to Node.js `http.METHODS`.                                                                                                  |
 | `sensitive` | `boolean`                      | Enable case-sensitive routing (routes; middleware paths match any case)                                                                                                        |
 | `strict`    | `boolean`                      | Match trailing slashes as written in the route pattern.                                                                                                                        |
 | `trailing`  | `boolean`                      | Allow an optional trailing delimiter. Defaults to `!strict`.                                                                                                                   |
@@ -228,7 +228,7 @@ Router provides methods for all standard HTTP verbs:
 - `router.trace(path, ...middleware)` - TRACE method
 - `router.all(path, ...middleware)` - Match any HTTP method
 
-The router installs the verbs in Node.js `http.METHODS` on its prototype. The `methods` option tells `allowedMethods()` which methods it recognizes when handling an unanswered request.
+The router installs the verbs in Node.js `http.METHODS` on its prototype. The `methods` option tells `allowedMethods()` which methods it recognizes when handling an unanswered request; by default, that is every method in `http.METHODS`.
 
 **Basic Example:**
 
@@ -269,7 +269,7 @@ router.copy('/files/:source', async (ctx) => {
 
 // Configure the methods recognized by allowedMethods()
 const apiRouter = new Router({
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] // Only these methods
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
 });
 
 apiRouter.get('/users', getUsers);

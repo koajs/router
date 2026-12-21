@@ -28,10 +28,10 @@ describe('Router constants', () => {
       assert.deepStrictEqual(router.stack[0].methods, ['DELETE']);
     });
 
-    it('keeps less common methods separate from the response defaults', () => {
+    it('includes less common methods in the response defaults', () => {
       const router = new Router();
       assert.strictEqual(typeof router.purge, 'function');
-      assert.strictEqual(router.methods.includes('PURGE'), false);
+      assert.strictEqual(router.methods.includes('PURGE'), true);
     });
   });
 

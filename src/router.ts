@@ -8,7 +8,6 @@ import {
   DEBUG_MATCH,
   DEBUG_REQUEST,
   DEBUG_ROUTE,
-  DEFAULT_METHODS,
   HTTP_METHODS,
   MISSING_ALL_PATH,
   MISSING_MIDDLEWARE,
@@ -118,7 +117,8 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
    */
   constructor(options: RouterOptions = {}) {
     this.opts = { ...options };
-    this.methods = this.opts.methods || [...DEFAULT_METHODS];
+    this.methods =
+      this.opts.methods || httpMethods.map((method) => method.toUpperCase());
     this.exclusive = Boolean(this.opts.exclusive);
 
     this.params = {};

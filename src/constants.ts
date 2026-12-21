@@ -37,16 +37,6 @@ export const HTTP_METHODS = [
   'unsubscribe'
 ] as const;
 
-export const DEFAULT_METHODS = [
-  'HEAD',
-  'OPTIONS',
-  'GET',
-  'PUT',
-  'PATCH',
-  'POST',
-  'DELETE'
-] as const;
-
 export const RouterEvents = {
   NotFound: 'not-found'
 } as const;
