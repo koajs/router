@@ -1,16 +1,56 @@
 # [@koa/router](https://github.com/koajs/router)
 
-> Modern TypeScript Router middleware for [Koa](https://github.com/koajs/koa). Maintained by [Forward Email][forward-email] and [Lad][].
+Route [Koa](https://github.com/koajs/koa) requests by HTTP method and path.
 
-[![build status](https://github.com/koajs/router/actions/workflows/ci.yml/badge.svg)](https://github.com/koajs/router/actions/workflows/ci.yml)
-[![license](https://img.shields.io/github/license/koajs/router.svg)](LICENSE)
+[![Koa discussions][discussions-image]][discussions-url]
+[![npm version][npm-image]][npm-url]
+[![build status][github-action-image]][github-action-url]
+[![Test coverage][codecov-image]][codecov-url]
+[![License][license-image]](LICENSE)
+[![Monthly downloads][downloads-image]][npm-url]
+[![OpenCollective Backers][backers-image]](https://github.com/koajs/koa#backers)
+[![OpenCollective Sponsors][sponsors-image]](https://github.com/koajs/koa#sponsors)
+[![PRs welcome][pr-welcoming-image]][pr-welcoming-url]
+
+> Upgrading from an older version, [read more](#from-v15-to-v16)
+
+## Installation
+
+```sh
+npm install koa @koa/router
+```
+
+## Quick Start
+
+Save as `app.mjs` and run `node app.mjs`.
+
+```javascript
+import Koa from 'koa';
+import Router from '@koa/router';
+
+const app = new Koa();
+const router = new Router();
+
+router.get('/users/:id', (ctx) => {
+  ctx.body = ctx.params;
+});
+
+app.use(router.routes());
+app.use(router.allowedMethods());
+app.listen(3000);
+```
+
+```sh
+curl http://localhost:3000/users/42
+# {"id":"42"}
+```
 
 ## Table of Contents
 
-- [Features](#features)
 - [Installation](#installation)
-- [TypeScript Support](#typescript-support)
 - [Quick Start](#quick-start)
+- [Features](#features)
+- [TypeScript Support](#typescript-support)
 - [API Documentation](#api-documentation)
 - [Advanced Features](#advanced-features)
 - [Best Practices](#best-practices)
@@ -20,12 +60,11 @@
 - [Migration Guides](#migration-guides)
 - [Contributing](#contributing)
 - [License](#license)
-- [Contributors](#contributors)
 
 ## Features
 
 - ✅ **Full TypeScript Support** - Written in TypeScript with comprehensive type definitions
-- ✅ **Express-Style Routing** - Familiar `app.get`, `app.post`, `app.put`, etc.
+- ✅ **Express-Style Routing** - Familiar `router.get`, `router.post`, `router.put`, etc.
 - ✅ **Named URL Parameters** - Extract parameters from URLs
 - ✅ **Named Routes** - Generate URLs from route names
 - ✅ **Host Matching** - Match routes based on hostname
@@ -40,20 +79,9 @@
 - ✅ **Async/Await** - Full promise-based middleware support
 - ✅ **Clean ctx.params** - Only URL parameters you define are present in `ctx.params`; no internal routing keys leak out
 
-## Installation
-
-```bash
-npm install @koa/router
-```
-
-**Requirements:**
-
-- Node.js >= 22 (tested on v22, v24, v26)
-- Koa >= 2.0.0
-
 ## TypeScript Support
 
-@koa/router is written in TypeScript and includes comprehensive type definitions out of the box. No need for `@types/*` packages!
+`@koa/router` includes its own types. Koa's types come from `@types/koa`.
 
 ### Basic Usage
 
@@ -79,110 +107,63 @@ router.use((ctx, next) => {
 });
 ```
 
-### Explicit Types (Optional)
+### State and context
 
-For cases where you need explicit types:
-
-```typescript
-import Router, { RouterContext } from '@koa/router';
-import type { Next } from 'koa';
-
-router.get('/:id', (ctx: RouterContext, next: Next) => {
-  const id = ctx.params.id;
-  ctx.body = { id };
-});
-```
-
-### Generic Types
-
-The router supports generic type parameters for full type safety with custom state and context types:
+Set state and context once on the router. TypeScript infers both in each handler.
 
 ```typescript
-import Router, { RouterContext } from '@koa/router';
-import type { Next } from 'koa';
+import Router from '@koa/router';
 
-// Define your application state
 interface AppState {
-  user?: {
-    id: string;
-    email: string;
-  };
+  user?: { id: string; email: string };
 }
 
-// Define your custom context
 interface AppContext {
   requestId: string;
 }
 
-// Create router with generics
 const router = new Router<AppState, AppContext>();
 
-// Type-safe route handlers
-router.get(
-  '/profile',
-  (ctx: RouterContext<AppState, AppContext>, next: Next) => {
-    // ctx.state.user is fully typed
-    if (ctx.state.user) {
-      ctx.body = {
-        user: ctx.state.user,
-        requestId: ctx.requestId // Custom context property
-      };
-    }
-  }
-);
+router.get('/profile', (ctx) => {
+  const { user } = ctx.state;
+  if (!user) return ctx.throw(401);
+
+  ctx.body = { user, requestId: ctx.requestId };
+});
 ```
 
-### Extending Types in Route Handlers
+### Response bodies
 
-HTTP methods support generic type parameters to extend state and context types:
+Use `satisfies` to check a response where you construct it.
 
 ```typescript
-interface UserState {
-  user: { id: string; name: string };
-}
+type UserResponse = { id: string };
 
-interface UserContext {
-  permissions: string[];
-}
-
-// Extend types for specific routes
-router.get<UserState, UserContext>(
-  '/users/:id',
-  async (ctx: RouterContext<UserState, UserContext>) => {
-    // ctx.state.user is fully typed
-    // ctx.permissions is fully typed
-    ctx.body = {
-      user: ctx.state.user,
-      permissions: ctx.permissions
-    };
-  }
-);
+router.get('/users/:id', (ctx) => {
+  ctx.body = { id: ctx.params.id } satisfies UserResponse;
+});
 ```
 
-### Parameter Middleware Types
+### Parameter middleware
 
 ```typescript
-import type { RouterParameterMiddleware } from '@koa/router';
-import type { Next } from 'koa';
-
-// Type-safe parameter middleware
-router.param('id', ((value: string, ctx: RouterContext, next: Next) => {
-  if (!/^\d+$/.test(value)) {
-    ctx.throw(400, 'Invalid ID format');
-  }
+router.param('id', (value, ctx, next) => {
+  if (value === undefined) return next();
+  if (!/^\d+$/.test(value)) ctx.throw(400, 'Invalid ID format');
   return next();
-}) as RouterParameterMiddleware);
+});
 ```
 
 ### Available Types
 
 ```typescript
-import {
+import type {
   Router,
   RouterContext,
   RouterOptions,
   RouterMiddleware,
   RouterParameterMiddleware,
+  RouterEventHandler,
   AllowedMethodsOptions,
   UrlOptions,
   HttpMethod,
@@ -190,62 +171,16 @@ import {
   LayerOptions,
   Layer,
   RouterEvent,
-  RouterEventSelector,
-  RouterEvents
+  RouterEventSelector
 } from '@koa/router';
-import type { Next } from 'koa';
 
-// Router with generics
 type MyRouter = Router<AppState, AppContext>;
-
-// Context with generics
-type MyContext = RouterContext<AppState, AppContext, BodyType>;
-
-// Middleware with generics
-type MyMiddleware = RouterMiddleware<AppState, AppContext, BodyType>;
-
-// Parameter middleware with generics
-type MyParamMiddleware = RouterParameterMiddleware<
-  AppState,
-  AppContext,
-  BodyType
->;
+type MyContext = RouterContext<AppState, AppContext>;
+type MyMiddleware = RouterMiddleware<AppState, AppContext>;
+type MyParamMiddleware = RouterParameterMiddleware<AppState, AppContext>;
 ```
 
-### Type Safety Features
-
-- ✅ **Full type inference** - `ctx` and `next` are inferred automatically in route handlers
-- ✅ **Full generic support** - `Router<StateT, ContextT>` for custom state and context types
-- ✅ **Type-safe parameters** - `ctx.params` is fully typed and always defined
-- ✅ **Type-safe state** - `ctx.state` respects your state type
-- ✅ **Type-safe middleware** - Middleware functions are fully typed
-- ✅ **Type-safe HTTP methods** - Methods support generic type extensions
-- ✅ **Custom HTTP method inference** - Use `as const` with `methods` option for typed custom methods
-- ✅ **Compatible with @types/koa-router** - Matches official type structure
-
-## Quick Start
-
-```javascript
-import Koa from 'koa';
-import Router from '@koa/router';
-
-const app = new Koa();
-const router = new Router();
-
-// Define routes
-router.get('/', (ctx, next) => {
-  ctx.body = 'Hello World!';
-});
-
-router.get('/users/:id', (ctx, next) => {
-  ctx.body = { id: ctx.params.id };
-});
-
-// Apply router middleware
-app.use(router.routes()).use(router.allowedMethods());
-
-app.listen(3000);
-```
+Route handlers receive `ctx.params` and `ctx.request.params`. A `not-found` handler can run before either exists. Use `RouterEventHandler` for a separately declared event handler.
 
 ## API Documentation
 
@@ -262,9 +197,11 @@ Create a new router instance.
 | `prefix`    | `string`                       | Prefix all routes with this path                                                                                                                                               |
 | `exclusive` | `boolean \| 'specificity'`     | `true`: only run the last-registered matching route. `'specificity'`: only run the route with the fewest path parameters (OpenAPI-compliant). Omit to run all matching routes. |
 | `host`      | `string \| string[] \| RegExp` | Match routes only for this hostname(s)                                                                                                                                         |
-| `methods`   | `string[]`                     | Methods `allowedMethods()` treats as implemented (default: Node.js `http.METHODS`); it answers `501` for others. Does not restrict route registration or dispatch              |
-| `sensitive` | `boolean`                      | Enable case-sensitive routing                                                                                                                                                  |
-| `strict`    | `boolean`                      | Require trailing slashes                                                                                                                                                       |
+| `methods`   | `readonly string[]`            | Methods recognized by `allowedMethods()`. Defaults to Node.js `http.METHODS`.                                                                                                  |
+| `sensitive` | `boolean`                      | Enable case-sensitive routing (routes; middleware paths match any case)                                                                                                        |
+| `strict`    | `boolean`                      | Match trailing slashes as written in the route pattern.                                                                                                                        |
+| `trailing`  | `boolean`                      | Allow an optional trailing delimiter. Defaults to `!strict`.                                                                                                                   |
+| `delimiter` | `string`                       | Separate path segments with this character. Defaults to `/`.                                                                                                                   |
 
 **Example:**
 
@@ -291,7 +228,7 @@ Router provides methods for all standard HTTP verbs:
 - `router.trace(path, ...middleware)` - TRACE method
 - `router.all(path, ...middleware)` - Match any HTTP method
 
-**Note:** Every Node.js `http.METHODS` entry is available as a router method. The `methods` option only sets which methods `allowedMethods()` answers with `501`; it doesn't restrict routing.
+The router installs the verbs in Node.js `http.METHODS` on its prototype. The `methods` option tells `allowedMethods()` which methods it recognizes when handling an unanswered request; by default, that is every method in `http.METHODS`.
 
 **Basic Example:**
 
@@ -330,14 +267,14 @@ router.copy('/files/:source', async (ctx) => {
   ctx.body = { message: 'File copied' };
 });
 
-// Limiting which methods allowedMethods() treats as implemented
+// Configure the methods recognized by allowedMethods()
 const apiRouter = new Router({
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
 });
 
 apiRouter.get('/users', getUsers);
 apiRouter.post('/users', createUser);
-// allowedMethods() answers PURGE requests with 501, unless a PURGE route handles them first
+// An unanswered PURGE request receives 501 from apiRouter.allowedMethods().
 ```
 
 **Note:** HEAD requests are automatically supported for all GET routes. When you define a GET route, HEAD requests will execute the same handler and return the same headers but with an empty body.
@@ -351,22 +288,11 @@ router.get('user', '/users/:id', (ctx) => {
   ctx.body = { id: ctx.params.id };
 });
 
-// Generate URL
 router.url('user', 3);
 // => "/users/3"
-
-router.url('user', { id: 3 });
-// => "/users/3"
-
-// With query parameters
-router.url('user', { id: 3 }, { query: { limit: 10 } });
-// => "/users/3?limit=10"
-
-// In middleware
-router.use((ctx, next) => {
-  ctx.redirect(ctx.router.url('user', 1));
-});
 ```
+
+See [`router.url()`](#routerurl) for named parameters and query strings.
 
 ### Multiple Middleware
 
@@ -497,7 +423,7 @@ router.get('/user{/:id}', (ctx) => {
 **Wildcard parameters:**
 
 ```javascript
-router.get('/files/{/*path}', (ctx) => {
+router.get('/files/*path', (ctx) => {
   // Matches /files/a/b/c.txt
   ctx.body = { path: ctx.params.path }; // => a/b/c.txt
 });
@@ -505,13 +431,14 @@ router.get('/files/{/*path}', (ctx) => {
 
 **Note:** Custom regex patterns in parameters (`:param(regex)`) are **no longer supported** in v14+ due to path-to-regexp v8. Use validation in handlers or middleware instead.
 
-**Helper for parameter validation (v14+)** <small>(Added on v15.2)</small>
+**Parameter validation helper (v15.2+)**
 
 If you want to keep regex-style validation, register a param middleware instead:
 
 ```javascript
 import Router, { createParameterValidationMiddleware } from '@koa/router';
 
+const router = new Router();
 const uuid =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -523,16 +450,7 @@ router.param('id', validateId).get('/role/:id', middleware);
 Or validate inline on a specific route:
 
 ```javascript
-import Router, { createParameterValidationMiddleware } from '@koa/router';
-
-const uuid =
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-
-router.get(
-  '/role/:id',
-  createParameterValidationMiddleware('id', uuid),
-  middleware
-);
+router.get('/role/:id', validateId, middleware);
 ```
 
 ### router.routes()
@@ -573,7 +491,13 @@ const nestedRouter = new Router();
 router.use('/nested', nestedRouter.routes());
 ```
 
-**Note:** Middleware path boundaries are correctly enforced. Middleware scoped to `/api` will only run for routes matching `/api/*`, not for unrelated routes.
+**Note:** Middleware path boundaries are correctly enforced. `router.use('/api', fn)` runs for routes matching `/api/*`, not for unrelated routes such as `/apix`.
+
+**Note:** Middleware is there to guard routes, so it is matched more widely than a route is:
+
+- `router.use(fn)` runs for every route of its router and of the routers nested in it, whatever the route's path: also a RegExp route (which takes no prefix) and a path without a leading slash. For such a route the middleware has no parameters of the prefix in `ctx.params`.
+- `router.use(path, fn)` matches whatever the case of the request path, also on a router with `sensitive: true`, and matches a percent-encoded form of its path (`/%61dmin`, `/admin%2Fusers`). A trailing slash on `path` is ignored: `router.use('/admin/', fn)` is `router.use('/admin', fn)`.
+- `router.use('/', fn)` runs for the root path of the router only.
 
 **Note:** When `router.use()` is used on a router with a parameterized prefix (e.g. `prefix: '/:id'`), `ctx.params` inside that middleware will contain **only** the parameters defined by the prefix and route path — no internal wildcard keys are exposed. See [Router Prefixes](#router-prefixes) for a full example.
 
@@ -586,7 +510,7 @@ const router = new Router();
 router.get('/', handler); // Responds to /
 
 router.prefix('/api');
-router.get('/', handler); // Now responds to /api
+// The existing route now responds to /api
 ```
 
 ### router.allowedMethods()
@@ -626,7 +550,7 @@ app.use(
 Redirect `source` to `destination` URL with optional status code.
 
 ```javascript
-router.redirect('/login', 'sign-in', 301);
+router.redirect('/login', '/sign-in', 301);
 router.redirect('/old-path', '/new-path');
 
 // Redirect to named route
@@ -647,7 +571,9 @@ if (layer) {
 
 ### router.url()
 
-Generate URL from route name and parameters.
+Generate a URL from a route name and parameters. Named values must be own properties of the parameter object.
+
+Both `router.url()` and `Router.url()` accept `encodePath` for literal text in the route pattern. Parameter values use `encodeURIComponent` by default. Set `encode` to customize how those values are encoded.
 
 ```javascript
 router.get('user', '/users/:id', handler);
@@ -680,6 +606,8 @@ router.use((ctx, next) => {
 
 Run middleware for named route parameters.
 
+For `/users{/:id}`, the `id` handler receives `'42'` for `/users/42` and `undefined` for `/users`. The handler decides whether to call `next()` or reject the request.
+
 **Signature:**
 
 ```typescript
@@ -689,25 +617,23 @@ router.param(param: string, middleware: RouterParameterMiddleware): Router
 **TypeScript Example:**
 
 ```typescript
-import type { RouterParameterMiddleware } from '@koa/router';
-import type { Next } from 'koa';
-
-router.param('user', (async (id: string, ctx: RouterContext, next: Next) => {
+router.param('user', async (id, ctx, next) => {
+  if (id === undefined) return ctx.throw(404, 'User not found');
   ctx.state.user = await User.findById(id);
   if (!ctx.state.user) {
     ctx.throw(404, 'User not found');
   }
   return next();
-}) as RouterParameterMiddleware);
+});
 
-router.get('/users/:user', (ctx: RouterContext) => {
+router.get('/users/:user', (ctx) => {
   // ctx.state.user is already loaded and typed
   ctx.body = ctx.state.user;
 });
 
-router.get('/users/:user/friends', (ctx: RouterContext) => {
+router.get('/users/:user/friends', async (ctx) => {
   // ctx.state.user is available here too
-  return ctx.state.user.getFriends();
+  ctx.body = await ctx.state.user.getFriends();
 });
 ```
 
@@ -726,15 +652,15 @@ router
     // ctx.state.user is already loaded
     ctx.body = ctx.state.user;
   })
-  .get('/users/:user/friends', (ctx) => {
+  .get('/users/:user/friends', async (ctx) => {
     // ctx.state.user is available here too
-    return ctx.state.user.getFriends();
+    ctx.body = await ctx.state.user.getFriends();
   });
 ```
 
 **Multiple param handlers:**
 
-You can register multiple param handlers for the same parameter. All handlers will be called in order, and each handler is executed exactly once per request (even if multiple routes match):
+Handlers run in registration order. Call `next()` to continue to the next handler. If multiple routes match, the router skips a handler when its value for that parameter hasn't changed during the request.
 
 ```javascript
 router
@@ -750,10 +676,10 @@ router
 Generate URL from path pattern and parameters (static method).
 
 ```javascript
-const url = Router.url('/users/:id', { id: 1 });
+Router.url('/users/:id', { id: 1 });
 // => "/users/1"
 
-const url = Router.url('/users/:id', { id: 1, name: 'John' });
+Router.url('/users/:id', { id: 1, name: 'John' });
 // => "/users/1"
 ```
 
@@ -764,7 +690,7 @@ Register an event handler on the router for lifecycle events.
 **Signature:**
 
 ```typescript
-router.on(event: RouterEventSelector, handler: RouterMiddleware): Router
+router.on(event: RouterEventSelector, handler: RouterEventHandler): Router
 ```
 
 **Parameters:**
@@ -772,7 +698,7 @@ router.on(event: RouterEventSelector, handler: RouterMiddleware): Router
 | Parameter | Type                  | Description                                                      |
 | --------- | --------------------- | ---------------------------------------------------------------- |
 | `event`   | `RouterEventSelector` | Event name string, `RouterEvents` constant, or selector function |
-| `handler` | `RouterMiddleware`    | Middleware function `(ctx, next) => {}`                          |
+| `handler` | `RouterEventHandler`  | Middleware function `(ctx, next) => {}`                          |
 
 **Returns:** Router instance for chaining.
 
@@ -837,6 +763,8 @@ const routerC = new Router({
 - `RegExp` - Pattern match using regular expression
 - `undefined` - Matches all hosts (default)
 
+A nested router keeps its `host`: its routes match only for that host, also when the parent router has no `host` or another one (both must match then). Its middleware is not limited to the host.
+
 ### Regular Expressions
 
 Use RegExp for flexible path matching:
@@ -845,7 +773,7 @@ Use RegExp for flexible path matching:
 
 ```javascript
 router.get(/^\/users\/(\d+)$/, (ctx) => {
-  const id = ctx.params[0]; // First capture group
+  const id = ctx.captures[0]; // First capture group
   ctx.body = { id };
 });
 ```
@@ -910,7 +838,7 @@ router.get('/post/:id', handler);
 ### Catch-All Routes
 
 Create a catch-all route that runs when no specific route handler has set a response.
-Check `!ctx.body` to determine whether a previous handler already responded:
+Check for a missing body to preserve responses such as `false`, `0`, or `''`.
 
 ```javascript
 router.get('/users', handler1);
@@ -918,7 +846,7 @@ router.get('/posts', handler2);
 
 // Catch-all for unmatched routes
 router.all('{/*rest}', (ctx) => {
-  if (!ctx.body) {
+  if (ctx.status === 404 && ctx.body == null) {
     ctx.status = 404;
     ctx.body = { error: 'Not Found' };
   }
@@ -928,9 +856,6 @@ router.all('{/*rest}', (ctx) => {
 > **Note:** `ctx.matched.length === 0` will never be true inside a catch-all handler.
 > The router populates `ctx.matched` **before** the handler body runs, so the catch-all
 > layer (`{/*rest}`) is already included in the array by the time your code executes.
->
-> **Recommended:** Use `!ctx.body` as shown above — it is the simplest and most reliable
-> condition inside a catch-all route.
 >
 > **Workaround:** If you specifically need `ctx.matched`-based logic inside a catch-all,
 > filter out the catch-all layer first and check the remaining array:
@@ -1003,23 +928,7 @@ app.use((ctx) => {
 
 > **Note:** This API is experimental and may change in future versions.
 
-Use `router.on()` for a clean, dedicated 404 handler that runs only when no route
-matched — without needing a catch-all route. Three equivalent forms are supported:
-
-```javascript
-import { RouterEvents } from '@koa/router';
-
-// Named constant (recommended — autocomplete + refactor safe)
-router.on(RouterEvents.NotFound, handler);
-
-// Selector function (fluent style)
-router.on((events) => events.NotFound, handler);
-
-// Raw string (still accepted)
-router.on('not-found', handler);
-```
-
-Full example:
+Use [`router.on()`](#routeron-experimental) to handle unmatched requests.
 
 ```javascript
 import { RouterEvents } from '@koa/router';
@@ -1175,7 +1084,7 @@ router.get('/users/:id', (ctx: RouterContext) => {
 Extend the router context with custom properties:
 
 ```typescript
-import Router, { RouterContext } from '@koa/router';
+import Router, { type RouterContext } from '@koa/router';
 import type { Next } from 'koa';
 
 interface UserState {
@@ -1241,12 +1150,12 @@ Each recipe file contains complete, runnable TypeScript code that you can copy a
 
 **Benchmarks:**
 
-```bash
-# Run benchmarks
-npm run benchmark
+[Tinybench](https://github.com/tinylibs/tinybench) uses the [benchmark configuration](tests/bench/index.json).
 
-# Run all benchmark scenarios
-npm run benchmark:all
+```bash
+npm run bench        # HTTP requests per second
+npm run bench:all    # All HTTP workloads, with and without middleware
+npm run bench:match  # router.match() operations per second
 ```
 
 ## Testing
@@ -1257,7 +1166,8 @@ npm run benchmark:all
 # Run all tests (core + recipes)
 npm run test:all
 
-# Run core tests only
+# Run core tests only (the export tests require a build)
+npm run build
 npm run test:core
 
 # Run recipe tests only
@@ -1308,11 +1218,86 @@ describe('Router', () => {
 
 ## Migration Guides
 
-Remove `@types/@koa__router` if installed and import the bundled types directly from `@koa/router`. See [TypeScript Support](#typescript-support).
+### From v15 to v16
+
+v16 requires Node.js 22 or later.
+
+#### Route handlers
+
+Move shared state and context types from the route method to the router constructor.
+Keep `userId` optional if some routes run before the user signs in.
+Use `satisfies` to check the response where you assign it.
+
+**v15**
+
+```typescript
+import Router from '@koa/router';
+
+type State = { userId?: string };
+type Context = { requestId: string };
+type Profile = { userId: string; requestId: string };
+
+const router = new Router();
+
+router.get<State, Context, Profile>('/profile', (ctx) => {
+  const { userId } = ctx.state;
+  if (!userId) return ctx.throw(401);
+  ctx.body = { userId, requestId: ctx.requestId };
+});
+```
+
+**v16**
+
+```typescript
+import Router from '@koa/router';
+
+type State = { userId?: string };
+type Context = { requestId: string };
+type Profile = { userId: string; requestId: string };
+
+const router = new Router<State, Context>();
+
+router.get('/profile', (ctx) => {
+  const { userId } = ctx.state;
+  if (!userId) return ctx.throw(401);
+  ctx.body = { userId, requestId: ctx.requestId } satisfies Profile;
+});
+```
+
+#### Optional parameters
+
+For `/users{/:id}`, [`router.param()`](#routerparam) receives `undefined` on
+`/users` and `'42'` on `/users/42` in both versions. In v16, TypeScript infers
+`string | undefined`. This handler allows an omitted ID and rejects nonnumeric IDs.
+
+```diff
+-router.param('id', (id: string, ctx, next) => {
+-  if (id && !/^\d+$/.test(id)) ctx.throw(400);
++router.param('id', (id, ctx, next) => {
++  if (id === undefined) return next();
++  if (!/^\d+$/.test(id)) ctx.throw(400);
+   return next();
+ });
+```
+
+#### Type imports
+
+Remove any separate type package for `@koa/router` and import its
+[bundled types](#available-types) directly from `@koa/router`.
+
+| Usage               | v15                                        | v16                      |
+| ------------------- | ------------------------------------------ | ------------------------ |
+| Router options      | `RouterOptionsWithMethods<'GET'>`          | `RouterOptions`          |
+| Router instance     | `RouterWithMethods<'GET', State, Context>` | `Router<State, Context>` |
+| `not-found` handler | `RouterMiddleware`                         | `RouterEventHandler`     |
 
 ## Contributing
 
 Contributions are welcome!
+
+Unit tests mirror the source tree. For example, `src/router.ts` has its suite in
+`tests/unit/router.test.ts`. Use `.test-d.ts` for compile-only type assertions
+and put shared test helpers in `tests/utils/`. `npm run lint:ci` checks the layout.
 
 ### Development Setup
 
@@ -1328,43 +1313,30 @@ npm ci
 
 # Validate the project
 npm run validate
-
-# Run tests
-npm run test:all
-
-# Run tests with coverage
-npm run test:coverage
-
-# Format code
-npm run format
-
-# Check formatting
-npm run format:check
-
-# Lint code
-npm run lint
-
-# Build TypeScript
-npm run build
-
-# Type check
-npm run ts:check
 ```
 
-## Contributors
+See [Testing](#testing) for individual checks.
 
-| Name             |
-| ---------------- |
-| **Alex Mingoia** |
-| **@koajs**       |
-| **Imed Jaberi**  |
+### Releasing
+
+See the [release instructions](.github/RELEASING.md) for version previews,
+release PRs, npm publishing and recovery.
 
 ## License
 
 [MIT](LICENSE) © Koa.js
 
----
-
-[forward-email]: https://forwardemail.net
-[lad]: https://lad.js.org
-[npm]: https://www.npmjs.com
+[discussions-image]: https://img.shields.io/github/discussions/koajs/koa?style=flat-square
+[discussions-url]: https://github.com/koajs/koa/discussions
+[npm-image]: https://img.shields.io/npm/v/@koa/router.svg?style=flat-square
+[npm-url]: https://www.npmjs.com/package/@koa/router
+[github-action-image]: https://github.com/koajs/router/actions/workflows/ci.yml/badge.svg
+[github-action-url]: https://github.com/koajs/router/actions/workflows/ci.yml
+[codecov-image]: https://img.shields.io/codecov/c/github/koajs/router.svg?style=flat-square
+[codecov-url]: https://app.codecov.io/gh/koajs/router
+[license-image]: https://img.shields.io/npm/l/@koa/router.svg?style=flat-square
+[downloads-image]: https://img.shields.io/npm/dm/@koa/router.svg?style=flat-square
+[backers-image]: https://opencollective.com/koajs/backers/badge.svg?style=flat-square
+[sponsors-image]: https://opencollective.com/koajs/sponsors/badge.svg?style=flat-square
+[pr-welcoming-image]: https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square
+[pr-welcoming-url]: https://github.com/koajs/router/pull/new

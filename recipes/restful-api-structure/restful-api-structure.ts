@@ -8,31 +8,31 @@
  */
 import Koa from 'koa';
 import Router from '../router-module-loader';
-import { User, ContextWithBody } from '../common';
-import type { RouterContext } from '../router-module-loader';
+import { User } from '../common';
+import type {} from '@koa/bodyparser';
 
 const app = new Koa();
 
 const usersRouter = new Router({ prefix: '/users' });
-usersRouter.get('/', async (ctx: RouterContext) => {
+usersRouter.get('/', async (ctx) => {
   ctx.body = await User.findAll();
 });
-usersRouter.post('/', async (ctx: ContextWithBody) => {
+usersRouter.post('/', async (ctx) => {
   const body = ctx.request.body as
     | { email?: string; name?: string }
     | undefined;
   ctx.body = await User.create(body || {});
 });
-usersRouter.get('/:id', async (ctx: RouterContext) => {
+usersRouter.get('/:id', async (ctx) => {
   ctx.body = await User.findById(ctx.params.id);
 });
-usersRouter.put('/:id', async (ctx: ContextWithBody) => {
+usersRouter.put('/:id', async (ctx) => {
   const body = ctx.request.body as
     | { email?: string; name?: string }
     | undefined;
   ctx.body = await User.update(ctx.params.id, body || {});
 });
-usersRouter.delete('/:id', async (ctx: RouterContext) => {
+usersRouter.delete('/:id', async (ctx) => {
   await User.delete(ctx.params.id);
   ctx.status = 204;
 });
