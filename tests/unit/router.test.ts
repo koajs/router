@@ -4447,6 +4447,31 @@ describe('RouterOptions: host', () => {
     await request(server).get('/').set('Host', 'other-domain.com').expect(404);
   });
 
+  it('should match string and array hosts case-insensitively', async () => {
+    const app = new Koa();
+    const router = new Router({
+      host: ['Some-Domain.com', 'www.some-domain.com']
+    });
+    router.get('/', (ctx) => {
+      ctx.body = { host: ctx.host };
+    });
+    app.use(router.routes());
+
+    const server = http.createServer(app.callback());
+
+    await request(server).get('/').set('Host', 'SOME-DOMAIN.COM').expect(200);
+    await request(server)
+      .get('/')
+      .set('Host', 'Www.Some-Domain.Com')
+      .expect(200);
+    await request(server).get('/').set('Host', 'other-domain.com').expect(404);
+
+    const single = new Router({ host: 'Test.Domain' });
+    assert.strictEqual(single.matchHost('test.domain'), true);
+    assert.strictEqual(single.matchHost('TEST.DOMAIN'), true);
+    assert.strictEqual(single.matchHost('a.domain'), false);
+  });
+
   it('should return false for invalid host type (neither string, array, nor RegExp)', () => {
     const router = new Router();
     // @ts-expect-error - testing invalid host type
