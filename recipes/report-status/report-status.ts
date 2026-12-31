@@ -14,8 +14,14 @@ type Lookup = (
 /**
  * The store checks access on both operations. Return undefined for an
  * unknown or private report. Only return pending after confirming the save.
+ *
+ * The router calls startOrGet on every POST, including retries. The store
+ * must atomically create or reuse one request per user and report ID.
  */
-export function createReportRouter(store: { start: Lookup; read: Lookup }) {
+export function createReportRouter(store: {
+  startOrGet: Lookup;
+  read: Lookup;
+}) {
   const router = new Router<ReportState>();
 
   router.get('reportStatus', '/reports/:id', async (ctx) => {
@@ -29,7 +35,7 @@ export function createReportRouter(store: { start: Lookup; read: Lookup }) {
 
   router.post('/reports/:id/start', async (ctx) => {
     ctx.set('Cache-Control', 'no-store');
-    const report = await store.start(ctx.params.id, ctx.state.user?.id);
+    const report = await store.startOrGet(ctx.params.id, ctx.state.user?.id);
     if (!report) return;
 
     if (report.status === 'pending') {

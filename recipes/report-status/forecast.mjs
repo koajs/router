@@ -32,7 +32,8 @@ function lookup(operation) {
 }
 
 const router = createReportRouter({
-  start: lookup(requestJobChecked),
+  // Every POST uses the same SQLite key and checks the original input.
+  startOrGet: lookup(requestJobChecked),
   read: lookup(readJobStatusChecked)
 });
 const app = new Koa();

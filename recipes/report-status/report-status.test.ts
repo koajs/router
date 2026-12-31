@@ -24,7 +24,7 @@ describe('Report status', () => {
   it('uses a named, prefixed route and only starts work on POST', async () => {
     const calls: string[] = [];
     const api = client({
-      async start(id) {
+      async startOrGet(id) {
         calls.push('start ' + id);
         return { status: 'pending' };
       },
@@ -46,12 +46,52 @@ describe('Report status', () => {
     assert.deepEqual(calls, ['start week 1', 'read week 1']);
   });
 
+  it(
+    'reuses a report across overlapping requests and retries',
+    { timeout: 10000 },
+    async () => {
+      // Two app instances share one store. Hold the first reply until the
+      // second POST has reached the store as well.
+      let release!: () => void;
+      const bothStarted = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let attempts = 0;
+      const queued: string[] = [];
+      const store: Parameters<typeof createReportRouter>[0] = {
+        async startOrGet(id, userId) {
+          if (!userId) return;
+          const key = JSON.stringify([userId, id]);
+          // This synchronous operation stands in for a unique database insert.
+          if (!queued.includes(key)) queued.push(key);
+          attempts++;
+          if (attempts === 2) release();
+          await bothStarted;
+          return { status: 'pending' };
+        },
+        read: async () => undefined
+      };
+      const start = (user: string) =>
+        client(store, user)
+          .post('/api/reports/stock/start')
+          .expect('Location', '/api/reports/stock')
+          .expect(202, { status: 'pending' });
+
+      await Promise.all([start('alice'), start('alice')]);
+      await start('alice'); // The first reply went missing.
+      assert.equal(attempts, 3);
+      assert.deepEqual(queued, [JSON.stringify(['alice', 'stock'])]);
+      await start('bob');
+      assert.equal(queued.length, 2);
+    }
+  );
+
   it('checks the signed-in user on both routes', async () => {
     const lookup = async (id: string, userId?: string) =>
       id === 'stock' && userId === 'owner'
         ? ({ status: 'pending' } as const)
         : undefined;
-    const store = { start: lookup, read: lookup };
+    const store = { startOrGet: lookup, read: lookup };
     const owner = client(store, 'owner');
     const other = client(store, 'other');
     const { headers } = await owner
@@ -65,7 +105,7 @@ describe('Report status', () => {
 
   it('never reports an uncertain save as accepted', async () => {
     const api = client({
-      start: async () => ({ status: 'unavailable' }),
+      startOrGet: async () => ({ status: 'unavailable' }),
       read: async () => undefined
     });
     const response = await api.post('/api/reports/a/start').expect(503);
@@ -75,7 +115,7 @@ describe('Report status', () => {
 
   it('returns a small report immediately', async () => {
     const api = client({
-      start: async () => ({ status: 'succeeded', result: 3 }),
+      startOrGet: async () => ({ status: 'succeeded', result: 3 }),
       read: async () => undefined
     });
     await api

@@ -15,6 +15,11 @@ keep after the app exits, save the request first. The router can then return
   user ID from `ctx.state.user`. Check access in each callback. A polling
   URL alone should never grant access.
 
+A retry reaches `startOrGet` even if another POST is in flight. Enforce
+a unique key on the user and report ID in the store. Insert the pending
+request or return the existing one in a single transaction. Check that the
+input still matches. Never enqueue a second job on a conflict.
+
 The [tests](./report-status.test.ts) use an in-memory stand-in. Run
 `npm run test:recipes` from the repository root. Notice how adding an
 `/api` prefix changes the polling URL without changing the POST handler.
