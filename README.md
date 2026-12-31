@@ -1136,6 +1136,7 @@ See the [recipes directory](./recipes/) for complete TypeScript examples:
 - **[Health Checks](./recipes/health-checks/)** - Add health check endpoints for monitoring
 - **[TypeScript Recipe](./recipes/typescript-recipe/)** - Full TypeScript example with types and type safety
 - **[Not Found Handling](./recipes/not-found-handling/)** - All approaches to handling unmatched routes: `ctx.routeMatched`, events, catch-all
+- **[Report Status](./recipes/report-status/)** - Return a named polling URL for a background report and read it after a restart
 
 Each recipe file contains complete, runnable TypeScript code that you can copy and adapt to your needs.
 
