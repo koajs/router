@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const distPath = join(__dirname, '..', 'dist');
+const distPath = join(__dirname, '../..', 'dist');
 const cjsPath = join(distPath, 'index.js');
 const esmPath = join(distPath, 'index.mjs');
 
@@ -28,6 +28,28 @@ describe('Module Exports (CJS/ESM)', () => {
         `ESM dist file not found at ${esmPath}. Run 'npm run build' first.`
       );
     }
+  });
+
+  it('removes prefix validators when mounting an ESM router in CommonJS', () => {
+    const code = `
+      import Parent from ${JSON.stringify(pathToFileURL(cjsPath).href)};
+      import Child from ${JSON.stringify(pathToFileURL(esmPath).href)};
+      const child = new Child().get('/items', ctx => { ctx.body = 'items'; });
+      const parent = new Parent({ prefix: '/:version' });
+      parent.param('version', () => { throw new Error('Removed parameter'); });
+      parent.use(child.routes()).prefix('/v2');
+      const ctx = { path: '/v2/items', method: 'GET', request: {} };
+      await parent.routes()(ctx, () => {});
+      console.log(ctx.body);
+    `;
+    const result = execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', code],
+      {
+        encoding: 'utf-8'
+      }
+    );
+    assert.strictEqual(result.trim(), 'items');
   });
 
   describe('CommonJS exports', () => {
