@@ -157,8 +157,16 @@ export function matchesLayerHost(
 export function matchesHost(host: Host | undefined, input?: string): boolean {
   if (!host) return true;
   if (!input) return false;
-  if (typeof host === 'string') return input === host;
-  if (Array.isArray(host)) return host.includes(input);
+  // Host names are case-insensitive (RFC 9110, Section 7.2), and the Host
+  // header may preserve the case the client sent, so string hosts are
+  // compared lowercased. RegExp hosts are left as written; add the `i`
+  // flag there if case-insensitive matching is wanted.
+  if (typeof host === 'string')
+    return input.toLowerCase() === host.toLowerCase();
+  if (Array.isArray(host)) {
+    const normalized = input.toLowerCase();
+    return host.some((entry) => entry.toLowerCase() === normalized);
+  }
   return host instanceof RegExp && testRegExp(host, input);
 }
 
