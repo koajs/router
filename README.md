@@ -16,6 +16,8 @@ Route [Koa](https://github.com/koajs/koa) requests by HTTP method and path.
 
 ## Installation
 
+The router supports Koa 2, 3, and 4, including `4.0.0` prereleases.
+
 ```sh
 npm install koa @koa/router
 ```
@@ -81,7 +83,8 @@ curl http://localhost:3000/users/42
 
 ## TypeScript Support
 
-`@koa/router` includes its own types. Koa's types come from `@types/koa`.
+`@koa/router` includes its own types. Use `@types/koa` with Koa 2 or 3.
+Koa 4 bundles its own TypeScript declarations.
 
 ### Basic Usage
 
@@ -1301,7 +1304,8 @@ and put shared test helpers in `tests/utils/`. `npm run lint:ci` checks the layo
 
 ### Development Setup
 
-Use Node.js 26 and npm 12 or later for development. Install npm 12 with `npm install --global npm@12.2.2` if needed.
+We recommend Node.js 26 and npm 12 for development. npm 11 can install
+dependencies with a version warning.
 
 ```bash
 # Clone repository
