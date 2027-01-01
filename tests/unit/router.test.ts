@@ -3,8 +3,10 @@
  */
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 
 import Koa from 'koa';
@@ -841,9 +843,110 @@ describe('router.allowedMethods()', () => {
     });
   });
 
-  it('responds with 501 Not Implemented', async () => {
+  it('implements every Node.js HTTP method by default', async () => {
     const app = new Koa();
     const router = new Router();
+    app.use(router.routes());
+    app.use(router.allowedMethods());
+    router.get('/users', () => {});
+    router.put('/users', () => {});
+    assert.deepStrictEqual(router.methods, http.METHODS);
+    const res = await request(http.createServer(app.callback()))
+      .search('/users')
+      .expect(405);
+    assert.strictEqual(res.header.allow, 'HEAD, GET, PUT');
+  });
+
+  describe('with the default methods', () => {
+    // supertest only exposes a subset of methods, so send raw requests.
+    // CONNECT is skipped: Node.js emits it as a 'connect' event, not a request.
+    async function send(app: Koa, method: string, path: string) {
+      const server = http.createServer(app.callback()).listen(0);
+      await once(server, 'listening');
+      try {
+        const { port } = server.address() as AddressInfo;
+        return await new Promise<http.IncomingMessage>((resolve, reject) => {
+          const req = http.request({ port, method, path }, (res) => {
+            res.resume();
+            res.on('end', () => resolve(res));
+          });
+          req.on('error', reject);
+          req.end();
+        });
+      } finally {
+        server.close();
+      }
+    }
+
+    const testedMethods = http.METHODS.filter((method) => method !== 'CONNECT');
+
+    for (const method of testedMethods) {
+      it(`dispatches a ${method} route`, async () => {
+        const app = new Koa();
+        const router = new Router();
+        router.register(
+          '/resource',
+          [method],
+          [
+            (ctx) => {
+              ctx.set('x-method', ctx.method);
+              ctx.status = 204;
+            }
+          ]
+        );
+        app.use(router.routes());
+        app.use(router.allowedMethods());
+
+        const res = await send(app, method, '/resource');
+        assert.strictEqual(res.statusCode, 204);
+        assert.strictEqual(res.headers['x-method'], method);
+      });
+    }
+
+    for (const method of testedMethods.filter(
+      (method) => !['GET', 'HEAD', 'OPTIONS'].includes(method)
+    )) {
+      it(`answers ${method} with 405 when only GET is routed`, async () => {
+        const app = new Koa();
+        const router = new Router();
+        router.get('/resource', () => {});
+        app.use(router.routes());
+        app.use(router.allowedMethods());
+
+        const res = await send(app, method, '/resource');
+        assert.strictEqual(res.statusCode, 405);
+        assert.strictEqual(res.headers.allow, 'HEAD, GET');
+      });
+    }
+
+    it('lists non-default-subset methods in the OPTIONS Allow header', async () => {
+      const app = new Koa();
+      const router = new Router();
+      router.get('/resource', () => {});
+      router.register('/resource', ['PURGE', 'SEARCH'], [() => {}]);
+      app.use(router.routes());
+      app.use(router.allowedMethods());
+
+      const res = await send(app, 'OPTIONS', '/resource');
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(res.headers.allow, 'HEAD, GET, PURGE, SEARCH');
+    });
+
+    it('answers 404 for unmatched paths', async () => {
+      const app = new Koa();
+      const router = new Router();
+      router.get('/resource', () => {});
+      app.use(router.routes());
+      app.use(router.allowedMethods());
+
+      const res = await send(app, 'PURGE', '/missing');
+      assert.strictEqual(res.statusCode, 404);
+    });
+  });
+
+  it('responds with 501 Not Implemented', async () => {
+    const app = new Koa();
+    const router = new Router({ methods: ['GET', 'PUT'] });
     app.use(router.routes());
     app.use(router.allowedMethods());
     router.get('/users', () => {});
@@ -855,7 +958,7 @@ describe('router.allowedMethods()', () => {
 
   it('responds with 501 Not Implemented using the "throw" option', async () => {
     const app = new Koa();
-    const router = new Router();
+    const router = new Router({ methods: ['GET', 'PUT'] });
     app.use(router.routes());
     app.use((ctx, next) => {
       return next().catch((err: HttpError) => {
@@ -877,7 +980,7 @@ describe('router.allowedMethods()', () => {
 
   it('throws the custom notImplemented error for 501', async () => {
     const app = new Koa();
-    const router = new Router();
+    const router = new Router({ methods: ['GET', 'PUT'] });
     app.use(router.routes());
     app.use((ctx, next) => {
       return next().catch((err: HttpError) => {
