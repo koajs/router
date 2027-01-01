@@ -6147,6 +6147,37 @@ describe('router.use() guards', () => {
         .expect(200, 'open');
     });
 
+    it('does not run nested middleware on another host', async () => {
+      const admin = new Router({ host: 'admin.example.com' });
+      admin.use(async (ctx, next) => {
+        ctx.set('x-admin-guard', 'ran');
+        await next();
+      });
+      admin.get('/panel', (ctx) => {
+        ctx.body = 'panel';
+      });
+      const parent = new Router();
+      parent.use('/n', admin.routes());
+      parent.get('/open', (ctx) => {
+        ctx.body = 'open';
+      });
+      const agent = client(parent);
+
+      const open = await agent
+        .get('/open')
+        .set('Connection', 'close')
+        .set('Host', 'www.example.com')
+        .expect(200, 'open');
+      assert.strictEqual('x-admin-guard' in open.header, false);
+
+      const panel = await agent
+        .get('/n/panel')
+        .set('Connection', 'close')
+        .set('Host', 'admin.example.com')
+        .expect(200, 'panel');
+      assert.strictEqual(panel.header['x-admin-guard'], 'ran');
+    });
+
     it('a RegExp host with the g flag matches every request', async () => {
       const router = new Router({ host: /^admin\./g });
       router.get('/panel', (ctx) => {
