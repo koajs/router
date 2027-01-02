@@ -2476,6 +2476,29 @@ describe('URL parameters in router.url() and Router.url()', () => {
     assert.strictEqual(router.url('file', ['a/b'], options), '/api/files/a/b');
   });
 
+  it('coerces named wildcard arrays to strings when encoding is disabled', () => {
+    const path = '/files/*parts';
+    const router = new Router().get('file', path, () => {});
+    const params = { parts: ['a', 'b'] };
+    const options = { encode: false } as const;
+
+    assert.strictEqual(Router.url(path, params, options), '/files/a,b');
+    assert.strictEqual(router.url('file', params, options), '/files/a,b');
+  });
+
+  it('rejects empty wildcard arrays when encoding is disabled', () => {
+    const options = { encode: false } as const;
+
+    assert.throws(
+      () => Router.url('/files/*parts', { parts: [] }, options),
+      TypeError
+    );
+    assert.throws(
+      () => Router.url('/users/:id/files/*parts', 42, [], options),
+      TypeError
+    );
+  });
+
   it('keeps wildcard segments together after an optional prefix', () => {
     const path = '/api{/:version}/files/*parts';
     const parts = ['a', 'b'];

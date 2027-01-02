@@ -357,7 +357,7 @@ export function generateUrl(route: RoutePath, args: unknown[]): string {
 
   const path = route.replaceAll(LEGACY_WILDCARD, '');
   const { pattern, keys, params, options } = parseUrlArguments(path, args);
-  const values = getUrlParameters(keys, params);
+  const values = getUrlParameters(keys, params, options?.encode);
   const compile = compilePath(pattern, options);
   let url = compile(values);
 
@@ -530,7 +530,8 @@ function getUrlKeys(tokens: Token[]): Key[] {
 
 function getUrlParameters(
   keys: Key[],
-  params: Record<string, unknown> | unknown[]
+  params: Record<string, unknown> | unknown[],
+  encode: UrlOptions['encode']
 ): ParamData {
   const values: ParamData = Object.create(null);
   const positional = Array.isArray(params);
@@ -540,8 +541,10 @@ function getUrlParameters(
     if (missing) continue;
     const value = positional ? params[index] : params[name];
     if (value === undefined) continue;
-    const segments = key.type === 'wildcard' && Array.isArray(value);
-    values[name] = segments ? value : String(value);
+    const wildcardArray = key.type === 'wildcard' && Array.isArray(value);
+    // Let the path compiler reject empty wildcard arrays.
+    const keepArray = wildcardArray && (encode !== false || value.length === 0);
+    values[name] = keepArray ? value : String(value);
   }
   return values;
 }
