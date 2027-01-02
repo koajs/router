@@ -18,6 +18,7 @@ Common patterns and recipes for building real-world applications with @koa/route
 | **[Pagination](./pagination/)**                                       | Pagination middleware with configurable limits and metadata                        |
 | **[Health Checks](./health-checks/)**                                 | Health check, readiness, and liveness probe endpoints                              |
 | **[Not Found Handling](./not-found-handling/)**                       | All approaches to handling unmatched routes: `ctx.routeMatched`, events, catch-all |
+| **[Report Status](./report-status/)**                                 | Return a named polling URL for a background report and read it after a restart     |
 
 ## Key Features Demonstrated
 
