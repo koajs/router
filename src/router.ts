@@ -668,7 +668,7 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
     for (const layer of this.stack) {
       debug(DEBUG_MATCH, layer.path, layer.regexp);
       const isMiddleware = layer.methods.length === 0;
-      const rejected = !isMiddleware && !matchesLayerHost(layer.hosts, host);
+      const rejected = !matchesLayerHost(layer.hosts, host);
       if (rejected) continue;
 
       const matches =
