@@ -17,7 +17,7 @@
 
 import Koa from 'koa';
 import Router, { RouterEvents } from '../router-module-loader';
-import type { RouterMiddleware } from '../router-module-loader';
+import type { RouterEventHandler } from '../router-module-loader';
 
 // ---------------------------------------------------------------------------
 // Approach 1: App-level middleware with ctx.routeMatched (recommended)
@@ -240,13 +240,13 @@ export function createComposedNotFoundApp(
   });
 
   // First handler: logging
-  const logHandler: RouterMiddleware = async (ctx, next) => {
+  const logHandler: RouterEventHandler = async (ctx, next) => {
     log(`[404] ${ctx.method} ${ctx.path}`);
     await next();
   };
 
   // Second handler: response
-  const responseHandler: RouterMiddleware = (ctx) => {
+  const responseHandler: RouterEventHandler = (ctx) => {
     ctx.status = 404;
     ctx.body = {
       error: 'Not Found',
