@@ -63,6 +63,7 @@ export const PREFIX_SYNTAX = /[!$()*+:?[\\\]^{}]/;
 export const TRAILING_SLASH = /\/$/;
 export const MIDDLEWARE_TRAILING_SLASHES = /(?<=[^/\\])\/+$/;
 export const LEADING_SLASHES = /^\/{2,}/;
+export const LEADING_OPTIONAL_SLASH = /^\{*\//;
 export const LEGACY_WILDCARD = '(.*)';
 
 export const ENCODED_UNRESERVED =

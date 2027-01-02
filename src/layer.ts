@@ -5,6 +5,7 @@ import type {
   Host,
   LayerMiddleware,
   LayerOptions,
+  MountConstraint,
   RouteName,
   RouteParams,
   RoutePath,
@@ -12,7 +13,9 @@ import type {
   RouterParameterMiddleware
 } from './types';
 import {
+  LEADING_OPTIONAL_SLASH,
   MIDDLEWARE_BOUNDARIES,
+  MIDDLEWARE_BOUNDARY_PATH,
   MIDDLEWARE_WILDCARD,
   MIDDLEWARE_WILDCARD_PATH,
   PREFIX_SYNTAX
@@ -56,6 +59,8 @@ export default class Layer<StateT = DefaultState, ContextT = DefaultContext> {
 
   /** @internal */
   hosts: Host[] = [];
+
+  mountPatterns?: readonly MountConstraint[];
 
   /**
    * Initialize a new routing Layer with given `method`, `path`, and `middleware`.
@@ -289,6 +294,11 @@ export default class Layer<StateT = DefaultState, ContextT = DefaultContext> {
    */
   setPrefix(prefixPath: string): this {
     if (typeof this.path !== 'string') return this;
+    const isRootPrefix =
+      prefixPath === '/' &&
+      (LEADING_OPTIONAL_SLASH.test(this.path) ||
+        this.path === MIDDLEWARE_BOUNDARY_PATH);
+    if (isRootPrefix) return this;
 
     this.path = this._applyPrefix(this.path, prefixPath);
     this._reconfigurePathMatching(this.path, prefixPath);

@@ -18,6 +18,21 @@ import Router, {
   RouterEvents
 } from '../../src';
 import Layer from '../../src/layer';
+import {
+  ADMIN_MOUNT,
+  CATALOG_MOUNT,
+  EXCLUDE_ADMIN_HEALTH_MOUNT,
+  EXCLUDE_ADMIN_SECRET_MOUNT,
+  EXCLUDE_PUBLIC_MOUNT,
+  FOO_SUFFIX_MOUNT,
+  METHODS
+} from '../utils/constants';
+import {
+  buildPath,
+  createAuthGuard,
+  createRouteFixture,
+  createTestClient
+} from '../utils';
 
 type HttpError = Error & {
   status?: number;
@@ -1566,6 +1581,523 @@ describe('router.use()', () => {
       .expect(200);
 
     assert.strictEqual(res.body.auth, true);
+  });
+
+  it('limits a nested router to its RegExp mount path', async () => {
+    const app = new Koa();
+    const parent = new Router();
+    const child = new Router();
+    child.use((ctx, next) => {
+      ctx.set('X-Child', 'matched');
+      return next();
+    });
+    child.get('/catalog/:item', (ctx) => {
+      ctx.body = ctx.params.item;
+    });
+    const mount = /^\/catalog\/books$/g;
+    parent.use(mount, child.routes());
+    parent.get('/catalog/games', (ctx) => {
+      ctx.body = 'games';
+    });
+    app.use(parent.routes()).use(parent.allowedMethods());
+
+    const agent = request(app.callback());
+    for (let index = 0; index < 2; index++) {
+      await agent
+        .get('/catalog/books')
+        .expect('X-Child', 'matched')
+        .expect(200, 'books');
+    }
+    assert.strictEqual(mount.lastIndex, 0);
+
+    const games = await agent.get('/catalog/games').expect(200, 'games');
+    assert.strictEqual(games.headers['x-child'], undefined);
+    await agent.get('/catalog/music').expect(404);
+    await agent.options('/catalog/music').expect(404);
+  });
+
+  it('keeps each enclosing RegExp mount when a router is mounted again', () => {
+    const child = new Router();
+    child.get('/:collection/:format', () => {});
+    const catalog = new Router();
+    catalog.use(/\/print$/, child.routes());
+    const parent = new Router();
+    parent.use(/^\/books\//, catalog.routes());
+    parent.use(/^\/maps\//, catalog.routes());
+    const root = new Router();
+    root.use(parent.routes());
+
+    assert.strictEqual(root.match('/books/print', 'GET').route, true);
+    assert.strictEqual(root.match('/maps/print', 'GET').route, true);
+    assert.strictEqual(root.match('/books/digital', 'GET').route, false);
+    assert.strictEqual(root.match('/music/print', 'GET').route, false);
+  });
+
+  it('matches RegExp mounts relative to a constructor prefix and keeps mounted guards active', async () => {
+    const catalogRoute = '/catalog/:item';
+    const catalogRouter = createRouteFixture({
+      routes: [
+        {
+          path: catalogRoute,
+          handler: (ctx) => {
+            ctx.body = ctx.params.item;
+          }
+        }
+      ]
+    }).router;
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const fixture = createRouteFixture({
+      options: { prefix: '/api' },
+      mounts: [
+        { path: CATALOG_MOUNT, router: catalogRouter },
+        { path: ADMIN_MOUNT, router: guardRouter }
+      ],
+      routes: [
+        {
+          path: '/admin/secret',
+          handler: (ctx) => {
+            ctx.body = 'secret';
+          }
+        }
+      ]
+    });
+    const client = createTestClient(fixture.router);
+
+    await client
+      .get(fixture.url(catalogRoute, { item: 'books' }))
+      .expect(200, 'books');
+    await client.get(fixture.url('/games')).expect(404);
+    await client.get(buildPath(catalogRoute, { item: 'books' })).expect(404);
+    await client.get(fixture.url('/admin/secret')).expect(401);
+    await client
+      .get(fixture.url('/admin/secret'))
+      .set('Authorization', 'yes')
+      .expect(200, 'secret');
+  });
+
+  it('updates RegExp mount scope when prefix() sets or replaces a prefix', () => {
+    const catalogRoute = '/catalog/:item';
+    const catalogRouter = createRouteFixture({
+      routes: [{ path: catalogRoute }]
+    }).router;
+    const fixture = createRouteFixture({
+      mounts: [{ path: CATALOG_MOUNT, router: catalogRouter }]
+    });
+    const rootPath = buildPath(catalogRoute, { item: 'books' });
+
+    fixture.router.prefix('/api');
+    const apiPath = fixture.url(catalogRoute, { item: 'books' });
+    assert.strictEqual(fixture.router.match(apiPath, METHODS.GET).route, true);
+    assert.strictEqual(
+      fixture.router.match(rootPath, METHODS.GET).route,
+      false
+    );
+
+    fixture.router.prefix('/v2');
+    const v2Path = fixture.url(catalogRoute, { item: 'books' });
+    assert.strictEqual(fixture.router.match(v2Path, METHODS.GET).route, true);
+    assert.strictEqual(fixture.router.match(apiPath, METHODS.GET).route, false);
+  });
+
+  it('matches RegExp mounts under an outer string mount without mutating the inner router', () => {
+    const catalogRoute = '/catalog/:item';
+    const catalogRouter = createRouteFixture({
+      routes: [{ path: catalogRoute }]
+    }).router;
+    const inner = createRouteFixture({
+      mounts: [{ path: CATALOG_MOUNT, router: catalogRouter }]
+    }).router;
+    const root = createRouteFixture({
+      mounts: [{ path: '/api', router: inner }]
+    }).router;
+    const apiPath = buildPath(catalogRoute, { item: 'books' }, '/api');
+    const gamesPath = buildPath('/games', undefined, '/api');
+    const rootPath = buildPath(catalogRoute, { item: 'books' });
+
+    assert.strictEqual(root.match(apiPath, METHODS.GET).route, true);
+    assert.strictEqual(root.match(gamesPath, METHODS.GET).route, false);
+    assert.strictEqual(inner.match(rootPath, METHODS.GET).route, true);
+  });
+
+  it('keeps RegExp-mounted guards active across prefix() replacement and outer mounts', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const secretHandler: RouterMiddleware = (ctx) => {
+      ctx.body = 'secret';
+    };
+    const secretRoute = {
+      path: '/admin/secret',
+      handler: secretHandler
+    };
+
+    const lateFixture = createRouteFixture({
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }],
+      routes: [secretRoute]
+    });
+    lateFixture.router.prefix('/api');
+    const lateClient = createTestClient(lateFixture.router);
+    await lateClient.get(lateFixture.url('/admin/secret')).expect(401);
+    lateFixture.router.prefix('/v2');
+    await lateClient.get(lateFixture.url('/admin/secret')).expect(401);
+    await lateClient
+      .get(lateFixture.url('/admin/secret'))
+      .set('Authorization', 'yes')
+      .expect(200, 'secret');
+
+    const inner = createRouteFixture({
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }],
+      routes: [secretRoute]
+    }).router;
+    const outer = createRouteFixture({
+      mounts: [{ path: '/api', router: inner }]
+    }).router;
+    const outerClient = createTestClient(outer);
+    const outerSecret = buildPath('/admin/secret', undefined, '/api');
+    await outerClient.get(outerSecret).expect(401);
+    await outerClient
+      .get(outerSecret)
+      .set('Authorization', 'yes')
+      .expect(200, 'secret');
+  });
+
+  it('applies case-insensitive and decoded-path matching to RegExp-mounted middleware', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const fixture = createRouteFixture({
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }],
+      routes: [
+        {
+          path: '/admin/secret',
+          handler: (ctx) => {
+            ctx.body = 'secret';
+          }
+        },
+        {
+          path: '/:section/secret',
+          handler: (ctx) => {
+            ctx.body = ctx.params.section;
+          }
+        }
+      ]
+    });
+    const client = createTestClient(fixture.router);
+    const guardedPaths = [
+      fixture.url('/admin/secret'),
+      fixture.url('/ADMIN/secret'),
+      '/%61dmin/secret',
+      '/%41DMIN/secret'
+    ];
+
+    for (const guardedPath of guardedPaths) {
+      await client.get(guardedPath).expect(401);
+    }
+    await client
+      .get(fixture.url('/:section/secret', { section: 'public' }))
+      .expect(200, 'public');
+    await client.get('/%70ublic/secret').expect(200, 'public');
+    await client.get('/%2561dmin/secret').expect(200, '%61dmin');
+  });
+
+  it('preserves negative lookahead and route case sensitivity on RegExp mounts', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const excludeFixture = createRouteFixture({
+      options: { sensitive: true },
+      mounts: [{ path: EXCLUDE_PUBLIC_MOUNT, router: guardRouter }],
+      routes: [
+        {
+          path: '/public/:file',
+          handler: (ctx) => {
+            ctx.body = 'public';
+          }
+        },
+        {
+          path: '/:tenant/:file',
+          handler: (ctx) => {
+            ctx.body = 'secret';
+          }
+        }
+      ]
+    });
+    const excludeClient = createTestClient(excludeFixture.router);
+    await excludeClient
+      .get(
+        excludeFixture.url('/:tenant/:file', { tenant: 'PUBLIC', file: '1' })
+      )
+      .expect(401);
+    await excludeClient
+      .get(excludeFixture.url('/public/:file', { file: '1' }))
+      .expect(200, 'public');
+
+    const routeChild = createRouteFixture({
+      routes: [{ path: '/catalog/:item' }]
+    }).router;
+    const routeParent = createRouteFixture({
+      mounts: [{ path: CATALOG_MOUNT, router: routeChild }]
+    }).router;
+    const lowerCatalog = buildPath('/catalog/:item', { item: 'books' });
+    const upperCatalog = buildPath('/CATALOG/:item', { item: 'books' });
+    assert.strictEqual(
+      routeParent.match(lowerCatalog, METHODS.GET).route,
+      true
+    );
+    assert.strictEqual(
+      routeParent.match(upperCatalog, METHODS.GET).route,
+      false
+    );
+  });
+
+  it('keeps middleware when raw path passes an exclusion mount that rejects the decoded path', async () => {
+    const child = new Router();
+    child.use('/admin', createAuthGuard());
+    child.get('/:section/health', (ctx) => {
+      ctx.body = ctx.params.section;
+    });
+    const parent = createRouteFixture({
+      mounts: [{ path: EXCLUDE_ADMIN_HEALTH_MOUNT, router: child }]
+    }).router;
+    const client = createTestClient(parent);
+
+    await client.get('/%61dmin/health').expect(401);
+    await client
+      .get('/%61dmin/health')
+      .set('Authorization', 'yes')
+      .expect(200, 'admin');
+    await client.get('/admin/health').expect(404);
+  });
+
+  it('matches slashless child routes under a prefixed RegExp mount', () => {
+    const child = createRouteFixture({
+      routes: [{ path: 'foo' }]
+    }).router;
+    const fixture = createRouteFixture({
+      options: { prefix: '/api' },
+      mounts: [{ path: FOO_SUFFIX_MOUNT, router: child }]
+    });
+
+    assert.strictEqual(
+      fixture.router.match('/apifoo', METHODS.GET).route,
+      true
+    );
+    assert.strictEqual(
+      fixture.router.match('/apibar', METHODS.GET).route,
+      false
+    );
+  });
+
+  it('honors the declaring router delimiter for parameterized RegExp mount prefixes', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const fixture = createRouteFixture({
+      options: { prefix: '/api/:tenant', delimiter: '.' },
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }],
+      routes: [
+        {
+          path: '/admin/secret',
+          handler: (ctx) => {
+            ctx.body = ctx.params.tenant;
+          }
+        }
+      ]
+    });
+    const client = createTestClient(fixture.router);
+
+    await client.get('/api/a/b/admin/secret').expect(401);
+    await client
+      .get('/api/a/b/admin/secret')
+      .set('Authorization', 'yes')
+      .expect(200, 'a/b');
+  });
+
+  it('keeps RegExp-mounted guards aligned with optional-group routes after prefix() replacement', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const inner = createRouteFixture({
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }]
+    }).router;
+    const fixture = createRouteFixture({
+      options: { prefix: '/api' },
+      mounts: [{ path: '{/v1}', router: inner }],
+      routes: [
+        {
+          path: '{/v1}/admin/secret',
+          handler: (ctx) => {
+            ctx.body = 'secret';
+          }
+        }
+      ]
+    });
+
+    fixture.router.prefix('/v2');
+    const client = createTestClient(fixture.router);
+    await client.get('/v2/v1/admin/secret').expect(401);
+    await client
+      .get('/v2/v1/admin/secret')
+      .set('Authorization', 'yes')
+      .expect(200, 'secret');
+    await client.get('/v2/admin/secret').expect(401);
+    await client.get('/v2/api/v1/admin/secret').expect(404);
+  });
+
+  it('keeps RegExp-mounted guards aligned under an outer root mount and root prefix', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const secretHandler: RouterMiddleware = (ctx) => {
+      ctx.body = 'secret';
+    };
+    const secretRoute = {
+      path: '/admin/secret',
+      handler: secretHandler
+    };
+
+    const inner = createRouteFixture({
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }],
+      routes: [secretRoute]
+    }).router;
+    const outer = createRouteFixture({
+      mounts: [{ path: '/', router: inner }]
+    }).router;
+    const outerClient = createTestClient(outer);
+    await outerClient.get('/admin/secret').expect(401);
+    await outerClient
+      .get('/admin/secret')
+      .set('Authorization', 'yes')
+      .expect(200, 'secret');
+    await outerClient.get('//admin/secret').expect(404);
+
+    const rootPrefixed = createRouteFixture({
+      options: { prefix: '/' },
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }],
+      routes: [secretRoute]
+    }).router;
+    const prefixedClient = createTestClient(rootPrefixed);
+    await prefixedClient.get('/admin/secret').expect(401);
+    await prefixedClient
+      .get('/admin/secret')
+      .set('Authorization', 'yes')
+      .expect(200, 'secret');
+    await prefixedClient.get('//admin/secret').expect(404);
+  });
+
+  it('keeps RegExp-mounted guards aligned for optional string mounts under a root mount', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const mid = createRouteFixture({
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }],
+      routes: [
+        {
+          path: '/admin/secret',
+          handler: (ctx) => {
+            ctx.body = 'secret';
+          }
+        }
+      ]
+    }).router;
+    const outer = createRouteFixture({
+      mounts: [{ path: '{/v1}', router: mid }]
+    }).router;
+    const root = createRouteFixture({
+      mounts: [{ path: '/', router: outer }]
+    }).router;
+    const client = createTestClient(root);
+
+    await client.get('/v1/admin/secret').expect(401);
+    await client.get('/admin/secret').expect(401);
+    await client
+      .get('/v1/admin/secret')
+      .set('Authorization', 'yes')
+      .expect(200, 'secret');
+    await client.get('//v1/admin/secret').expect(404);
+    await client.get('//admin/secret').expect(404);
+  });
+
+  it('preserves a leading slash when replacing a root constructor prefix', () => {
+    const router = createRouteFixture({
+      options: { prefix: '/' },
+      routes: [{ path: '/{:tenant}/admin/secret' }]
+    }).router;
+    router.prefix('/api');
+    assert.strictEqual(router.stack[0].path, '/api/{:tenant}/admin/secret');
+  });
+
+  it('reuses decoded mount constraint results across mounted middleware layers', () => {
+    const child = createRouteFixture({
+      middleware: [(_ctx, next) => next(), (_ctx, next) => next()]
+    }).router;
+    const parent = createRouteFixture({
+      options: { prefix: '/api/*tenant' },
+      mounts: [{ path: ADMIN_MOUNT, router: child }],
+      routes: [{ path: '/:section/secret' }]
+    }).router;
+
+    assert.strictEqual(
+      parent.match('/api/t/%61dmin/secret', METHODS.GET).pathAndMethod.length,
+      3
+    );
+    assert.strictEqual(
+      parent.match('/api/t/%70ublic/secret', METHODS.GET).pathAndMethod.length,
+      1
+    );
+  });
+
+  it('keeps RegExp-mounted guards aligned for nested optional mounts under a root mount', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const mid = createRouteFixture({
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }],
+      routes: [
+        {
+          path: '/admin/secret',
+          handler: (ctx) => {
+            ctx.body = 'secret';
+          }
+        }
+      ]
+    }).router;
+    const outer = createRouteFixture({
+      mounts: [{ path: '{{/v1}}', router: mid }]
+    }).router;
+    const root = createRouteFixture({
+      mounts: [{ path: '/', router: outer }]
+    }).router;
+    const client = createTestClient(root);
+
+    await client.get('/v1/admin/secret').expect(401);
+    await client.get('//admin/secret').expect(404);
+  });
+
+  it('retains per-constraint raw matches when evaluating decoded middleware mount constraints', async () => {
+    const guardRouter = createRouteFixture({
+      middleware: [createAuthGuard()]
+    }).router;
+    const inner = createRouteFixture({
+      mounts: [{ path: ADMIN_MOUNT, router: guardRouter }]
+    }).router;
+    const parent = createRouteFixture({
+      mounts: [{ path: EXCLUDE_ADMIN_SECRET_MOUNT, router: inner }],
+      routes: [
+        {
+          path: '/:section/secret',
+          handler: (ctx) => {
+            ctx.body = ctx.params.section;
+          }
+        }
+      ]
+    }).router;
+    const client = createTestClient(parent);
+
+    await client.get('/%61dmin/secret').expect(401);
+    await client.get('/%70ublic/secret').expect(200, 'public');
   });
 
   it('keeps the matched path out of ctx.params[0] (gh-247)', async () => {

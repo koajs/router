@@ -19,6 +19,7 @@ import {
   applyParameterMiddleware,
   cloneMountedLayers,
   createDecodedPathMatcher,
+  createMountConstraint,
   debug,
   generateUrl,
   getAllHttpMethods,
@@ -33,9 +34,12 @@ import {
   isPathArray,
   matchesHost,
   matchesLayerHost,
+  matchesMountConstraints,
   methodError,
   normalizeParameterMiddleware,
+  prependMountPrefix,
   refreshParameterMiddleware,
+  replaceMountPrefix,
   resolveEvent,
   RouterEventEmitter
 } from './utils';
@@ -45,6 +49,7 @@ import type {
   LayerMatch,
   LayerOptions,
   MatchResult,
+  MountConstraint,
   ParameterHandlers,
   RouteArguments,
   RouteName,
@@ -212,13 +217,41 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
     const layers = cloneMountedLayers(router, this._id);
     const { prefix } = this.opts;
     const mountPrefix = typeof mountPath === 'string' ? mountPath : undefined;
+    const mountConstraint =
+      mountPath instanceof RegExp
+        ? createMountConstraint(mountPath, prefix, this.opts.delimiter)
+        : undefined;
     const mountHasParams = hasPathParameters(mountPath, this.opts);
     const prefixHasParams = hasPathParameters(prefix, this.opts);
     const captureParams = mountHasParams || prefixHasParams;
+    const mountPrefixCache = mountPrefix
+      ? new Map<MountConstraint, MountConstraint>()
+      : undefined;
+    const routerPrefixCache = prefix
+      ? new Map<MountConstraint, MountConstraint>()
+      : undefined;
 
     for (const layer of layers) {
-      if (mountPrefix) layer.setPrefix(mountPrefix);
-      if (prefix) layer.setPrefix(prefix);
+      if (mountPrefix) {
+        layer.setPrefix(mountPrefix);
+        layer.mountPatterns = prependMountPrefix(
+          layer.mountPatterns,
+          mountPrefix,
+          mountPrefixCache
+        );
+      }
+      if (prefix) {
+        layer.setPrefix(prefix);
+        layer.mountPatterns = prependMountPrefix(
+          layer.mountPatterns,
+          prefix,
+          routerPrefixCache
+        );
+      }
+      if (mountConstraint) {
+        const inherited = layer.mountPatterns ?? [];
+        layer.mountPatterns = [...inherited, mountConstraint];
+      }
       const capturePrefix = captureParams && layer.methods.length === 0;
       if (capturePrefix) layer.opts.ignoreCaptures = false;
       applyParameterMiddleware(layer, this.params);
@@ -246,11 +279,18 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
     const refreshParams =
       captureParams || hasPathParameters(previous, this.opts);
     this.opts.prefix = prefix;
+    const mountPrefixCache = new Map<MountConstraint, MountConstraint>();
 
     for (const layer of this.stack) {
       const isMiddleware = layer.methods.length === 0;
       layer.path = getUnprefixedPath(layer.path, previous, isMiddleware);
       layer.setPrefix(prefix);
+      layer.mountPatterns = replaceMountPrefix(
+        layer.mountPatterns,
+        previous,
+        prefix,
+        mountPrefixCache
+      );
       const capturePrefix = isMiddleware && captureParams;
       if (capturePrefix) layer.opts.ignoreCaptures = false;
       if (refreshParams) refreshParameterMiddleware(layer, this.params);
@@ -664,6 +704,8 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
     const matchesDecoded = path.includes('%')
       ? createDecodedPathMatcher(path, meta)
       : undefined;
+    let routeMountCache: Map<MountConstraint, boolean> | undefined;
+    let middlewareMountCache: Map<MountConstraint, boolean> | undefined;
 
     for (const layer of this.stack) {
       debug(DEBUG_MATCH, layer.path, layer.regexp);
@@ -671,10 +713,41 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
       const rejected = !isMiddleware && !matchesLayerHost(layer.hosts, host);
       if (rejected) continue;
 
+      if (!isMiddleware) {
+        const matchesPath = layer.match(path);
+        if (!matchesPath) continue;
+        const mountCache = layer.mountPatterns?.length
+          ? (routeMountCache ??= new Map())
+          : undefined;
+        const inMount = matchesMountConstraints(
+          layer.mountPatterns,
+          path,
+          false,
+          mountCache
+        );
+        if (!inMount) continue;
+        result.path.push(layer);
+        if (!layer.methods.includes(normalizedMethod)) continue;
+        result.pathAndMethod.push(layer);
+        result.route = true;
+        continue;
+      }
+
+      const mountCache = layer.mountPatterns?.length
+        ? (middlewareMountCache ??= new Map())
+        : undefined;
+      const inMount = matchesMountConstraints(
+        layer.mountPatterns,
+        path,
+        true,
+        mountCache
+      );
+      const matchesRaw = inMount && layer.match(path);
       const matches =
-        layer.match(path) || (isMiddleware && matchesDecoded?.(layer));
+        matchesRaw || (matchesDecoded?.(layer, inMount, mountCache) ?? false);
       if (!matches) {
-        if (layer.pathless) {
+        const canForce = layer.pathless && inMount;
+        if (canForce) {
           meta.unmatchedMiddleware ??= [];
           meta.unmatchedMiddleware.push(layer);
         }
@@ -682,11 +755,7 @@ export class Router<StateT = DefaultState, ContextT = DefaultContext> {
       }
 
       result.path.push(layer);
-      const matchesMethod =
-        isMiddleware || layer.methods.includes(normalizedMethod);
-      if (!matchesMethod) continue;
       result.pathAndMethod.push(layer);
-      if (!isMiddleware) result.route = true;
     }
 
     const hasMetadata = meta.unmatchedMiddleware || meta.decodedPaths;

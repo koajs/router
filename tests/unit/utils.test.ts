@@ -8,16 +8,25 @@ import {
   applyParameterMiddleware,
   compilePath,
   compilePathToRegexp,
+  createMountConstraint,
   createParameterValidationMiddleware,
   debug,
   getAllHttpMethods,
+  matchesMountConstraints,
   normalizeLayerOptionsToPathToRegexp,
   normalizeParameterMiddleware,
   parsePath,
+  replaceMountPrefix,
   resolveEvent,
   RouterEventEmitter,
   safeDecodeURIComponent
 } from '../../src/utils';
+import {
+  ADMIN_MOUNT,
+  CATALOG_INSENSITIVE_MOUNT,
+  CATALOG_MOUNT,
+  ROOT_MOUNT
+} from '../utils/constants';
 
 describe('Path matching and URL generation', () => {
   describe('compilePathToRegexp()', () => {
@@ -973,6 +982,82 @@ describe('parameter-helpers utilities', () => {
       applyParameterMiddleware(layer, { id: last, userId: [first, second] });
       const handlers = layer.stack.map((item) => item._originalFn ?? item);
       assert.deepStrictEqual(handlers, [first, second, last, handler]);
+    });
+  });
+
+  describe('replaceMountPrefix()', () => {
+    it('preserves a sibling prefix that only shares leading characters', () => {
+      const constraint = createMountConstraint(ADMIN_MOUNT, '/apifoo');
+      const updated = replaceMountPrefix([constraint], '/api', '/v2');
+      assert.strictEqual(updated?.[0].prefix, '/v2/apifoo');
+    });
+
+    it('reuses updated constraints across layers when a cache is provided', () => {
+      const constraint = createMountConstraint(ADMIN_MOUNT, '/api');
+      const cache = new Map();
+      const first = replaceMountPrefix([constraint], '/api', '/v2', cache);
+      const second = replaceMountPrefix([constraint], '/api', '/v2', cache);
+      assert.strictEqual(first?.[0], second?.[0]);
+    });
+  });
+
+  describe('matchesMountConstraints()', () => {
+    it('reuses a case-insensitive RegExp mount without a fallback', () => {
+      const constraint = createMountConstraint(CATALOG_INSENSITIVE_MOUNT);
+      assert.strictEqual(constraint.insensitivePattern, undefined);
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/CATALOG/books', true),
+        true
+      );
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/games', true),
+        false
+      );
+    });
+
+    it('matches when an optional-only prefix is omitted from the request path', () => {
+      const constraint = createMountConstraint(CATALOG_MOUNT, '{/api}');
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/catalog/books', false),
+        true
+      );
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/api/catalog/books', false),
+        true
+      );
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/games', false),
+        false
+      );
+    });
+
+    it('matches the root mount when the request path equals the prefix', () => {
+      const constraint = createMountConstraint(ROOT_MOUNT, '/api');
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/api', false),
+        true
+      );
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/api/', false),
+        true
+      );
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/api/other', false),
+        false
+      );
+    });
+
+    it('matches the root mount under a dynamic prefix and reuses cached results', () => {
+      const constraint = createMountConstraint(ROOT_MOUNT, '/api/:version');
+      const cache = new Map();
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/api/v1', false, cache),
+        true
+      );
+      assert.strictEqual(
+        matchesMountConstraints([constraint], '/api/v1', false, cache),
+        true
+      );
     });
   });
 });

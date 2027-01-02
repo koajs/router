@@ -24,6 +24,7 @@ import {
   MIDDLEWARE_TRAILING_SLASHES,
   MIDDLEWARE_WILDCARD,
   MIDDLEWARE_WILDCARD_PATH,
+  PREFIX_SYNTAX,
   REGEXP_URL_ERROR,
   RouterEvents
 } from './constants';
@@ -35,6 +36,7 @@ import type {
   LayerMatch,
   LayerMiddleware,
   LayerOptions,
+  MountConstraint,
   ParameterHandlers,
   ParameterValidationOptions,
   RouteName,
@@ -167,15 +169,129 @@ export function testRegExp(regexp: RegExp, input: string): boolean {
   return regexp.test(input);
 }
 
+export function createMountConstraint(
+  pattern: RegExp,
+  prefix?: string,
+  delimiter?: string
+): MountConstraint {
+  const cloned = new RegExp(pattern.source, pattern.flags);
+  const insensitivePattern = pattern.ignoreCase
+    ? undefined
+    : new RegExp(pattern.source, `${pattern.flags}i`);
+  const normalized = normalizeMountPrefix(prefix);
+  const prefixRegexp = compileMountPrefix(normalized, delimiter);
+  const staticPrefix = Boolean(normalized) && !PREFIX_SYNTAX.test(normalized);
+  const constraint: MountConstraint = {
+    pattern: cloned,
+    insensitivePattern,
+    prefix: normalized,
+    prefixRegexp,
+    staticPrefix,
+    delimiter
+  };
+  return constraint;
+}
+
+export function prependMountPrefix(
+  constraints: readonly MountConstraint[] | undefined,
+  prefix: string,
+  cache?: Map<MountConstraint, MountConstraint>
+): readonly MountConstraint[] | undefined {
+  const normalized = normalizeMountPrefix(prefix);
+  if (!constraints?.length || !normalized) return constraints;
+  const updated = mapMountConstraints(
+    constraints,
+    (constraint) =>
+      withMountPrefix(constraint, `${normalized}${constraint.prefix}`),
+    cache
+  );
+  return updated;
+}
+
+export function replaceMountPrefix(
+  constraints: readonly MountConstraint[] | undefined,
+  previous: string | undefined,
+  next: string,
+  cache?: Map<MountConstraint, MountConstraint>
+): readonly MountConstraint[] | undefined {
+  if (!constraints?.length) return constraints;
+  const nextPrefix = normalizeMountPrefix(next);
+  const updated = mapMountConstraints(
+    constraints,
+    (constraint) => {
+      const base = stripMountPrefix(constraint.prefix, previous);
+      return withMountPrefix(constraint, `${nextPrefix}${base}`);
+    },
+    cache
+  );
+  return updated;
+}
+
+function matchesCachedMountConstraint(
+  constraint: MountConstraint,
+  path: string,
+  isMiddleware: boolean,
+  cache?: Map<MountConstraint, boolean>
+): boolean {
+  const cached = cache?.get(constraint);
+  if (cached !== undefined) return cached;
+  const result = matchesMountConstraint(constraint, path, isMiddleware);
+  cache?.set(constraint, result);
+  return result;
+}
+
+export function matchesMountConstraints(
+  constraints: readonly MountConstraint[] | undefined,
+  path: string,
+  isMiddleware: boolean,
+  cache?: Map<MountConstraint, boolean>,
+  rawPath?: string,
+  rawCache?: Map<MountConstraint, boolean>
+): boolean {
+  if (!constraints?.length) return true;
+  const matched = constraints.every((constraint) => {
+    const matchedRaw =
+      rawPath !== undefined &&
+      matchesCachedMountConstraint(constraint, rawPath, isMiddleware, rawCache);
+    if (matchedRaw) return true;
+    return matchesCachedMountConstraint(constraint, path, isMiddleware, cache);
+  });
+  return matched;
+}
+
 /** Try decoded paths lazily, only for middleware that missed the original path. */
 export function createDecodedPathMatcher<StateT, ContextT>(
   path: string,
   match: LayerMatch<StateT, ContextT>
 ) {
   let decoded: DecodedPath[] | undefined;
-  return (layer: Layer<StateT, ContextT>) => {
+  let mountCaches: Map<string, Map<MountConstraint, boolean>> | undefined;
+  return (
+    layer: Layer<StateT, ContextT>,
+    inRawMount: boolean,
+    rawCache?: Map<MountConstraint, boolean>
+  ) => {
     decoded ??= getDecodedPaths(path);
-    const candidate = decoded.find((item) => layer.match(item.path));
+    const candidate = decoded.find((item) => {
+      let inMount = inRawMount;
+      if (!inMount) {
+        mountCaches ??= new Map();
+        let cache = mountCaches.get(item.path);
+        if (!cache) {
+          cache = new Map();
+          mountCaches.set(item.path, cache);
+        }
+        inMount = matchesMountConstraints(
+          layer.mountPatterns,
+          item.path,
+          true,
+          cache,
+          path,
+          rawCache
+        );
+      }
+      return inMount && layer.match(item.path);
+    });
     if (!candidate) return false;
     match.decodedPaths ??= new Map();
     match.decodedPaths.set(layer, candidate);
@@ -301,13 +417,18 @@ export function getUnprefixedPath(
   isMiddleware: boolean
 ): RoutePath {
   const prefixed =
-    typeof path === 'string' && prefix && path.startsWith(prefix);
+    typeof path === 'string' &&
+    prefix &&
+    prefix !== '/' &&
+    path.startsWith(prefix);
   if (!prefixed) return path;
 
   const rest = path.slice(prefix.length);
-  const boundary =
-    rest === MIDDLEWARE_BOUNDARY_PATH || rest === MIDDLEWARE_WILDCARD_PATH;
-  const removable = !rest || rest.startsWith('/') || (isMiddleware && boundary);
+  const removable =
+    !rest ||
+    rest.startsWith('/') ||
+    rest.startsWith('{') ||
+    (isMiddleware && rest === MIDDLEWARE_BOUNDARY_PATH);
   if (removable) return rest || '/';
   return path;
 }
@@ -653,6 +774,113 @@ function cloneLayer<StateT, ContextT>(
     paramNames,
     opts
   });
+}
+
+function withMountPrefix(
+  constraint: MountConstraint,
+  prefix: string
+): MountConstraint {
+  const prefixRegexp = compileMountPrefix(prefix, constraint.delimiter);
+  const staticPrefix = Boolean(prefix) && !PREFIX_SYNTAX.test(prefix);
+  const updated: MountConstraint = {
+    ...constraint,
+    prefix,
+    prefixRegexp,
+    staticPrefix
+  };
+  return updated;
+}
+
+function mapMountConstraints(
+  constraints: readonly MountConstraint[],
+  transform: (constraint: MountConstraint) => MountConstraint,
+  cache?: Map<MountConstraint, MountConstraint>
+): readonly MountConstraint[] {
+  const updated = constraints.map((constraint) => {
+    const existing = cache?.get(constraint);
+    if (existing) return existing;
+    const next = transform(constraint);
+    cache?.set(constraint, next);
+    return next;
+  });
+  return updated;
+}
+
+function normalizeMountPrefix(prefix: string | undefined): string {
+  if (!prefix || prefix === '/') return '';
+  return prefix;
+}
+
+function stripMountPrefix(
+  current: string,
+  previous: string | undefined
+): string {
+  const prev = normalizeMountPrefix(previous);
+  if (!prev || !current.startsWith(prev)) return current;
+  const rest = current.slice(prev.length);
+  const removable = !rest || rest.startsWith('/') || rest.startsWith('{');
+  if (removable) return rest;
+  return current;
+}
+
+function compileMountPrefix(
+  prefix: string,
+  delimiter?: string
+): RegExp | undefined {
+  if (!prefix) return;
+  const compiled = compilePathToRegexp(prefix, {
+    end: true,
+    strict: true,
+    sensitive: false,
+    delimiter
+  });
+  return compiled.regexp;
+}
+
+function matchesMountConstraint(
+  constraint: MountConstraint,
+  path: string,
+  isMiddleware: boolean
+): boolean {
+  const { prefixRegexp } = constraint;
+  if (!prefixRegexp) {
+    return testMountPattern(constraint, path, isMiddleware);
+  }
+  if (constraint.staticPrefix) {
+    const head = path.slice(0, constraint.prefix.length);
+    if (!testRegExp(prefixRegexp, head)) return false;
+    const tail = path.slice(constraint.prefix.length) || '/';
+    return testMountPattern(constraint, tail, isMiddleware);
+  }
+  const matchesEmpty =
+    testRegExp(prefixRegexp, '') &&
+    testMountPattern(constraint, path, isMiddleware);
+  if (matchesEmpty) return true;
+
+  let slash = path.indexOf('/', 1);
+  while (slash !== -1) {
+    const head = path.slice(0, slash);
+    const tail = path.slice(slash);
+    const matched =
+      testRegExp(prefixRegexp, head) &&
+      testMountPattern(constraint, tail, isMiddleware);
+    if (matched) return true;
+    slash = path.indexOf('/', slash + 1);
+  }
+  const matchesRoot =
+    testRegExp(prefixRegexp, path) &&
+    testMountPattern(constraint, '/', isMiddleware);
+  return matchesRoot;
+}
+
+function testMountPattern(
+  constraint: MountConstraint,
+  candidate: string,
+  isMiddleware: boolean
+): boolean {
+  if (testRegExp(constraint.pattern, candidate)) return true;
+  if (!isMiddleware || !constraint.insensitivePattern) return false;
+  return testRegExp(constraint.insensitivePattern, candidate);
 }
 
 function validateParameter(

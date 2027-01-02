@@ -80,6 +80,15 @@ export type DecodedPath = {
   isDecoded: boolean;
 };
 
+export type MountConstraint = {
+  readonly pattern: RegExp;
+  readonly insensitivePattern?: RegExp;
+  readonly prefix: string;
+  readonly prefixRegexp?: RegExp;
+  readonly staticPrefix?: boolean;
+  readonly delimiter?: string;
+};
+
 export type LayerMatch<StateT, ContextT> = {
   unmatchedMiddleware?: Layer<StateT, ContextT>[];
   decodedPaths?: Map<Layer<StateT, ContextT>, DecodedPath>;
