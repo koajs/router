@@ -8,7 +8,6 @@ import * as http from 'node:http';
 import Router, { RouterContext } from '../router-module-loader';
 import request from 'supertest';
 import Koa from 'koa';
-import { Next } from '../common';
 
 type RequestBody = Record<string, unknown>;
 
@@ -21,7 +20,7 @@ type ContextWithBody = RouterContext & {
 describe('TypeScript Recipe', () => {
   it('should work with typed route handlers', async () => {
     const app = new Koa();
-    const router = new Router();
+    const router = new Router<Koa.DefaultState, ContextWithBody>();
 
     app.use(async (ctx, next) => {
       if (ctx.request.is('application/json')) {
@@ -81,8 +80,9 @@ describe('TypeScript Recipe', () => {
       ctx.body = user;
     });
 
-    router.param('id', (value: string, ctx: RouterContext, next: Next) => {
-      if (!/^\d+$/.test(value)) {
+    router.param('id', (value, ctx, next) => {
+      const validId = value !== undefined && /^\d+$/.test(value);
+      if (!validId) {
         ctx.throw(400, 'Invalid ID');
       }
       return next();

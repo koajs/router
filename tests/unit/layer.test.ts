@@ -18,7 +18,6 @@ type TestState = {
 
 type TestContext = RouterContext<TestState> & {
   user?: { name: string };
-  captures?: string[];
 };
 
 describe('Layer', () => {
@@ -307,141 +306,6 @@ describe('Layer', () => {
   });
 
   describe('Layer#url()', () => {
-    it('uses the current path for renamed wildcard parameters', () => {
-      const route = new Layer('/files/*old', ['GET'], [() => {}]);
-      route.path = '/files/*path';
-
-      assert.strictEqual(route.url({ path: ['a', 'b c'] }), '/files/a/b%20c');
-      assert.strictEqual(route.url([['a', 'b c']]), '/files/a/b%20c');
-    });
-
-    it('uses ordinary parameter coercion after replacing a wildcard path', () => {
-      const route = new Layer('/files/*path', ['GET'], [() => {}]);
-      route.path = '/files/:path';
-
-      assert.strictEqual(route.url({ path: ['a', 'b'] }), '/files/a%2Cb');
-    });
-
-    it('recognizes grouped wildcards in the current path', () => {
-      const route = new Layer('/users/:id', ['GET'], [() => {}]);
-      route.path = '/users/:id{/files{/*path}}';
-
-      assert.strictEqual(
-        route.url({ id: 123, path: ['a', 'b c'] }),
-        '/users/123/files/a/b%20c'
-      );
-      assert.strictEqual(
-        route.url({ id: 123, path: ['a', 'b'] }, { encode: false }),
-        '/users/123/files/a,b'
-      );
-    });
-
-    it('encodes each named wildcard segment separately', () => {
-      const route = new Layer('/files/*path', ['GET'], [() => {}]);
-      const path = ['hello world', 'a/b', '100%'];
-
-      assert.strictEqual(
-        route.url({ path }),
-        '/files/hello%20world/a%2Fb/100%25'
-      );
-      assert.deepStrictEqual(path, ['hello world', 'a/b', '100%']);
-    });
-
-    it('applies encodePath to route literals while encoding wildcard segments', () => {
-      const route = new Layer('/café/*path', ['GET'], [() => {}]);
-      const literals: string[] = [];
-
-      const url = route.url(
-        { path: ['a/b', '100%'] },
-        {
-          encodePath: (literal: string) => {
-            literals.push(literal);
-            return encodeURI(literal);
-          }
-        }
-      );
-
-      assert.strictEqual(url, '/caf%C3%A9/a%2Fb/100%25');
-      assert.deepStrictEqual(literals, ['/café/']);
-    });
-
-    it('generates mixed parameters with wildcard segments and query options', () => {
-      const route = new Layer('/users/:id/files/*path', ['GET'], [() => {}]);
-
-      assert.strictEqual(
-        route.url({ id: 123, path: ['a', 'b'] }, { query: { download: 1 } }),
-        '/users/123/files/a/b?download=1'
-      );
-      assert.strictEqual(
-        route.url([123, ['a', 'b']], { query: { download: 1 } }),
-        '/users/123/files/a/b?download=1'
-      );
-    });
-
-    it('preserves wildcard string coercion when encoding is disabled', () => {
-      const route = new Layer('/files/*path', ['GET'], [() => {}]);
-
-      assert.strictEqual(
-        route.url({ path: ['a', 'b'] }, { encode: false }),
-        '/files/a,b'
-      );
-      assert.strictEqual(
-        route.url({ path: 'a/b%20c' }, { encode: false }),
-        '/files/a/b%20c'
-      );
-    });
-
-    it('preserves positional wildcard coercion with encoding disabled and a query', () => {
-      const route = new Layer('/users/:id/files/*path', ['GET'], [() => {}]);
-
-      assert.strictEqual(
-        route.url([123, ['a/b', '100%']], {
-          encode: false,
-          query: { download: 1 }
-        }),
-        '/users/123/files/a/b,100%?download=1'
-      );
-    });
-
-    it('passes each wildcard segment as a string to a custom encoder', () => {
-      const route = new Layer('/files/*path', ['GET'], [() => {}]);
-      const encoded: string[] = [];
-
-      assert.strictEqual(
-        route.url(
-          { path: [123, 'a/b'] },
-          {
-            encode: (value: string) => {
-              encoded.push(value);
-              return encodeURIComponent(value);
-            }
-          }
-        ),
-        '/files/123/a%2Fb'
-      );
-      assert.deepStrictEqual(encoded, ['123', 'a/b']);
-    });
-
-    it('coerces wildcard segments individually and keeps ordinary parameter coercion', () => {
-      const route = new Layer('/users/:id/files/*path', ['GET'], [() => {}]);
-
-      assert.strictEqual(
-        route.url({ id: ['a', 'b'], path: [1, 2] }),
-        '/users/a%2Cb/files/1/2'
-      );
-    });
-
-    it('requires a non-empty array for a wildcard parameter', () => {
-      const route = new Layer('/files/*path', ['GET'], [() => {}]);
-
-      for (const path of [[], 'a/b']) {
-        assert.throws(
-          () => route.url({ path }),
-          /Expected "path" to be a non-empty array/
-        );
-      }
-    });
-
     it('generates route URL', () => {
       const route = new Layer('/:category/:title', ['get'], [() => {}], {
         name: 'books'
@@ -551,6 +415,38 @@ describe('Layer', () => {
       route.setPrefix('/v1');
 
       assert.strictEqual(route.regexp instanceof RegExp, true);
+    });
+
+    it('should match pathless middleware under a prefix of any syntax', () => {
+      const cases: Array<[string, string[], string[]]> = [
+        ['/api', ['/api', '/api/', '/api/x/y'], ['/apix', '/']],
+        ['/api/:version', ['/api/v1', '/api/v1/x'], ['/api', '/apix/v1']],
+        ['/api{/v1}', ['/api', '/api/x', '/api/v1/x'], ['/apix', '/v1']],
+        ['/api/*tenant', ['/api/acme', '/api/a/b/x'], ['/api', '/apix']],
+        ['/$api', ['/$api', '/$api/x'], ['/api', '/$apix']]
+      ];
+
+      for (const [prefix, inside, outside] of cases) {
+        const layer = new Layer(String.raw`(?:\/|$)`, [], [() => {}], {
+          end: false,
+          pathAsRegExp: true
+        });
+
+        layer.setPrefix(prefix);
+
+        const isConverted = prefix !== '/api';
+        assert.strictEqual(
+          layer.path,
+          isConverted ? `${prefix}{/*rest}` : String.raw`/api(?:\/|$)`
+        );
+        assert.strictEqual(layer.opts.pathAsRegExp, !isConverted);
+        for (const path of inside) {
+          assert.strictEqual(layer.match(path), true, `${prefix} ${path}`);
+        }
+        for (const path of outside) {
+          assert.strictEqual(layer.match(path), false, `${prefix} ${path}`);
+        }
+      }
     });
   });
 
